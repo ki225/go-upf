@@ -82,6 +82,7 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 		log:     log,
 	}
 	server.dispatcher = newDispatcher(localNode, server, log)
+	server.dispatcher.hasPendingReport = server.hasPendingReport
 	server.dispatcher.eesHandler = server.eesHandler
 	return server
 }
@@ -351,6 +352,15 @@ func (s *PfcpServer) sendReqTo(msg message.Message, addr net.Addr) error {
 	s.txTrans[txtr.id] = txtr
 
 	return txtr.send(msg)
+}
+
+func (s *PfcpServer) hasPendingReport(sess *Session) bool {
+	for _, tx := range s.txTrans {
+		if req, ok := tx.req.(*sessionReportRequest); ok && req.session == sess {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *PfcpServer) sendRspTo(msg message.Message, addr net.Addr) error {

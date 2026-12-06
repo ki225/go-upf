@@ -197,3 +197,57 @@ func TestSessionDeletionPeerGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionDeletionFromSameSMFSet(t *testing.T) {
+	server, datapath, owner, backup := newPeerGuardFixture(t, "127.0.0.3")
+	node := server.dispatcher.node
+	alternate, found := node.Association("127.0.0.3")
+	require.True(t, found)
+	owner.smfSet = takeoverSetID
+	alternate.smfSet = takeoverSetID
+	session := node.CreateSession(owner, 0x1234)
+	session.FARIDs[7] = &rules.FARConfig{FARID: 7}
+	require.Contains(t, owner.sessionIDs, session.LocalID)
+	require.NotContains(t, alternate.sessionIDs, session.LocalID)
+
+	for _, sequence := range []uint32{1, 2} {
+		request := message.NewSessionDeletionRequest(0, 0, session.LocalID, sequence, 0)
+		response := exchangePeerGuardRequest(t, server, backup, request).(*message.SessionDeletionResponse)
+		cause, err := response.Cause.Cause()
+		require.NoError(t, err)
+		require.Equal(t, ie.CauseRequestAccepted, cause)
+		require.Equal(t, uint64(0x1234), response.SEID())
+		require.Equal(t, sequence, response.Sequence())
+	}
+	require.Equal(t, 1, datapath.deletions)
+	_, err := node.Session(session.LocalID)
+	require.Error(t, err)
+	require.Empty(t, owner.sessionIDs)
+	require.Empty(t, alternate.sessionIDs)
+}
+
+func TestSameSetDeletionReportsPendingUsage(t *testing.T) {
+	server, _, owner, backup := newPeerGuardFixture(t, "127.0.0.3")
+	node := server.dispatcher.node
+	alternate, _ := node.Association("127.0.0.3")
+	owner.smfSet, alternate.smfSet = takeoverSetID, takeoverSetID
+	sess := node.CreateSession(owner, 0x1234)
+	report := message.NewSessionReportRequest(0, 0, sess.RemoteID, 0, 0,
+		ie.NewReportType(0, 0, 1, 0),
+		ie.NewUsageReportWithinSessionReportRequest(ie.NewURRID(7), ie.NewURSEQN(1)))
+	require.NoError(t, server.dispatcher.sendSessionReport(report, sess, owner.peerAddr))
+
+	deleteSession := func(seq uint32) *message.SessionDeletionResponse {
+		request := message.NewSessionDeletionRequest(0, 0, sess.LocalID, seq, 0)
+		return exchangePeerGuardRequest(t, server, backup, request).(*message.SessionDeletionResponse)
+	}
+	require.Len(t, deleteSession(1).IEs, 1)
+	flag := deleteSession(2).IEs[0]
+	require.Equal(t, pfcpSDRspFlagsIE, flag.Type)
+	require.Equal(t, []byte{1}, flag.Payload)
+
+	for _, tx := range server.txTrans {
+		tx.recv(message.NewSessionReportResponse(0, 0, sess.LocalID, tx.seq, 0, ie.NewCause(ie.CauseRequestAccepted)))
+	}
+	require.Empty(t, deleteSession(3).IEs)
+}

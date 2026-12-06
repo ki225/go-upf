@@ -314,8 +314,17 @@ func (d *Dispatcher) handleSessionModificationRequest(
 
 // Retain completed deletions longer than the SMF's overall retry deadline.
 const deletionReplayWindow = time.Minute
+const pfcpSDRspFlagsIE uint16 = 318
+
+func (d *Dispatcher) deletionResponseFlags(rsp *message.SessionDeletionResponse, sess *Session) {
+	// TS 29.244 R17 5.2.2.3.1 and 8.2.215: advertise pending, unacknowledged Session Reports.
+	if d.hasPendingReport != nil && d.hasPendingReport(sess) {
+		rsp.IEs = append(rsp.IEs, ie.New(pfcpSDRspFlagsIE, []byte{1}))
+	}
+}
 
 type completedDeletion struct {
+	session     *Session
 	association *PFCPAssociation
 	remoteSEID  uint64
 	reports     []*ie.IE
@@ -333,6 +342,7 @@ func (d *Dispatcher) replaySessionDeletion(
 		0, 0, deletion.remoteSEID, req.Sequence(), 0, ie.NewCause(ie.CauseRequestAccepted),
 	)
 	rsp.UsageReport = deletion.reports
+	d.deletionResponseFlags(rsp, deletion.session)
 	if err := d.transport.sendRspTo(rsp, addr); err != nil {
 		d.log.Errorln(err)
 	}
@@ -343,7 +353,8 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 	addr net.Addr,
 ) {
 	d.log.Infoln("handleSessionDeletionRequest")
-	if !d.hasPeerAssociation(addr) {
+	requester := d.node.sessionAssociationAt(addr)
+	if requester == nil {
 		d.sendSessDelFailRsp(req, addr, ie.CauseNoEstablishedPFCPAssociation)
 		return
 	}
@@ -359,7 +370,10 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 		d.sendSessDelFailRsp(req, addr, ie.CauseSessionContextNotFound)
 		return
 	}
-	if !d.ownsSession(sess, addr) {
+	// TS 29.244 5.22.3 (3): an established association in the same SMF Set
+	// may delete the session directly using its UP F-SEID (7.5.6).
+	if !d.ownsSession(sess, addr) &&
+		(sess.association.smfSet == "" || requester.smfSet != sess.association.smfSet) {
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
@@ -400,9 +414,11 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 		}
 	}
 
+	d.deletionResponseFlags(rsp, sess)
 	if cleanupErr == nil {
 		d.completedDeletions[lSeid] = completedDeletion{
-			association: sess.association,
+			association: requester,
+			session:     sess,
 			remoteSEID:  sess.RemoteID,
 			reports:     rsp.UsageReport,
 			expiresAt:   time.Now().Add(deletionReplayWindow),
