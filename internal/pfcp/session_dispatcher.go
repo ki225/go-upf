@@ -11,6 +11,7 @@ import (
 	"github.com/free5gc/go-upf/internal/ees"
 	"github.com/free5gc/go-upf/internal/report"
 	"github.com/free5gc/go-upf/internal/rules"
+	"github.com/free5gc/go-upf/pkg/factory"
 )
 
 // hasPeerAssociation checks the current association records using the
@@ -82,16 +83,15 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 		d.sendSessEstFailRsp(req, addr, ie.CauseMandatoryIEMissing, ie.NewOffendingIE(ie.FSEID))
 		return
 	}
-	fseid, err := req.CPFSEID.FSEID()
-	if err != nil {
-		d.log.Errorln(err)
+	controlAddr, cpSEID, valid := parseControlFSEID(req.CPFSEID, addr.(*net.UDPAddr))
+	if !valid {
 		d.sendSessEstFailRsp(req, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
 		return
 	}
-	d.log.Debugf("fseid.SEID: %#x\n", fseid.SEID)
 
 	// allocate a session
-	sess := d.node.CreateSession(rnode, fseid.SEID)
+	sess := d.node.CreateSession(rnode, cpSEID)
+	sess.controlAddress = controlAddr
 	fteids := sess.newFTEIDRequest(req.PFCPSEReqFlags != nil && req.PFCPSEReqFlags.HasRESTI(),
 		req.CreatePDR, req.CreateTrafficEndpoint)
 	defer fteids.release()
@@ -180,24 +180,60 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		return
 	}
 
+	association := sess.association
 	if !d.ownsSession(sess, addr) {
-		d.sendSessModFailRsp(req, nil, addr, ie.CauseRequestRejected)
-		return
-	}
-	if sess.closing {
-		d.sendSessModFailRsp(req, sess, addr, ie.CauseRuleCreationModificationFailure)
-		return
-	}
-	if req.NodeID != nil {
+		var cause uint8
+		var offending uint16
+		association, cause, offending = d.takeoverAssociation(sess, req, addr)
+		if cause != ie.CauseRequestAccepted {
+			if offending != 0 {
+				d.sendSessModFailRsp(req, nil, addr, cause, ie.NewOffendingIE(offending))
+			} else {
+				d.sendSessModFailRsp(req, nil, addr, cause)
+			}
+			return
+		}
+	} else if req.NodeID != nil {
 		nodeID, err := req.NodeID.NodeID()
 		if err != nil || nodeID == "" {
 			d.sendSessModFailRsp(req, sess, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.NodeID))
 			return
 		}
-		// A claimed Node ID cannot authorize takeover of this association.
 		if nodeID != sess.association.PeerNodeID {
 			d.sendSessModFailRsp(req, sess, addr, ie.CauseRequestRejected)
 			return
+		}
+	}
+	failureSession := sess
+	transferring := association != sess.association
+	if transferring {
+		failureSession = nil // The new controller must not receive the old CP SEID.
+	}
+	if sess.closing {
+		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRuleCreationModificationFailure)
+		return
+	}
+	var control sessionControl
+	if transferring || req.CPFSEID != nil {
+		peer := addr.(*net.UDPAddr) // verified by the Association ownership check
+		control.association = association
+		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
+		control.seid = sess.RemoteID
+		if req.CPFSEID != nil {
+			var valid bool
+			control.address, control.seid, valid = parseControlFSEID(req.CPFSEID, peer)
+			if !valid {
+				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
+				return
+			}
+		}
+		for localSEID := range association.sessionIDs {
+			current, err := d.node.Session(localSEID)
+			if err == nil && current != sess && current.RemoteID == control.seid &&
+				current.matchesControlAddress(control.address) {
+				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
+				return
+			}
 		}
 	}
 	eesHandler, identity := d.eesSnapshot(sess)
@@ -216,10 +252,13 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	if err1 != nil {
 		sess.log.Errorf("Modification rules: %v", err1)
 		cause, additionalIEs := ruleErrorResponse(err1)
-		d.sendSessModFailRsp(req, sess, addr, cause, additionalIEs...)
+		d.sendSessModFailRsp(req, failureSession, addr, cause, additionalIEs...)
 		return
 	}
 
+	if control.association != nil {
+		sess.applySessionControl(control)
+	}
 	d.node.publishEESIdentity(sess)
 	rsp := message.NewSessionModificationResponse(
 		0,             // mp
@@ -379,8 +418,8 @@ func (d *Dispatcher) handleSessionReportResponse(
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
 		current, err := d.node.Session(bound.session.LocalID)
-		if err != nil || current != bound.session {
-			return // The reporting Session has already been cleaned up.
+		if err != nil || current != bound.session || current.controlVersion != bound.controlVersion {
+			return // The reporting session or controller has changed.
 		}
 		reportingSession = current
 	}

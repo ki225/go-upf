@@ -53,13 +53,11 @@ func newPeerGuardFixture(t *testing.T, peerIP string) (*PfcpServer, *peerGuardDr
 func exchangePeerGuardRequest(t *testing.T, s *PfcpServer, peer *net.UDPConn, req message.Message) message.Message {
 	t.Helper()
 	addr := peer.LocalAddr()
-	rx := NewRxTransaction(s, addr, req.Sequence())
-	s.rxTrans[rx.id] = rx
 	requestBytes := make([]byte, req.MarshalLen())
 	require.NoError(t, req.MarshalTo(requestBytes))
 	parsed, err := message.Parse(requestBytes)
 	require.NoError(t, err)
-	require.NoError(t, s.dispatcher.HandleRequest(parsed, addr))
+	require.NoError(t, s.handleRequest(parsed, addr, replySource{}))
 	require.NoError(t, peer.SetReadDeadline(time.Now().Add(time.Second)))
 	buf := make([]byte, 4096)
 	n, _, err := peer.ReadFromUDP(buf)
