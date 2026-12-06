@@ -266,6 +266,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	}
 	if generation != 0 {
 		sess.ownershipGeneration = generation
+		sess.ownershipGenerationControlVersion = sess.controlVersion
 	}
 	d.node.publishEESIdentity(sess)
 	rsp := message.NewSessionModificationResponse(

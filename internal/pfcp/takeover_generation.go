@@ -18,6 +18,7 @@ func newTakeoverGenerationIE(enterprise uint16, generation uint64) *ie.IE {
 	return ie.NewVendorSpecificIE(takeoverGenerationIE, enterprise, payload)
 }
 
+// A zero generation with valid=true means the request did not carry our IE.
 func takeoverGeneration(fields []*ie.IE, enterprise uint16) (uint64, bool) {
 	var generation uint64
 	for _, field := range fields {
@@ -32,7 +33,7 @@ func takeoverGeneration(fields []*ie.IE, enterprise uint16) (uint64, bool) {
 			return 0, false
 		}
 	}
-	return generation, generation != 0
+	return generation, true
 }
 
 // authorizeTakeoverGeneration runs before any datapath change. Once a
@@ -45,13 +46,15 @@ func (d *Dispatcher) authorizeTakeoverGeneration(
 	if enterprise == 0 || sess.association.smfSet == "" {
 		return 0, true
 	}
-	sameControl := control.association == sess.association && control.seid == sess.RemoteID &&
-		sess.controlAddress != nil && sess.matchesControlAddress(control.address)
-	if req.NodeID == nil {
-		return 0, control.association == nil || sameControl
-	}
 	generation, valid := takeoverGeneration(req.IEs, enterprise)
-	if !valid || req.CPFSEID == nil || generation < sess.ownershipGeneration ||
+	if generation == 0 {
+		// Standard SMF Set requests can omit the private IE and a new CP F-SEID.
+		return 0, valid
+	}
+	sameControl := sess.ownershipGenerationControlVersion == sess.controlVersion &&
+		control.association == sess.association && control.seid == sess.RemoteID &&
+		sess.controlAddress != nil && sess.matchesControlAddress(control.address)
+	if req.NodeID == nil || req.CPFSEID == nil || generation < sess.ownershipGeneration ||
 		(generation == sess.ownershipGeneration && !sameControl) {
 		return 0, false
 	}
