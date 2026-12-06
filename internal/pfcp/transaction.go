@@ -95,7 +95,7 @@ func (tx *TxTransaction) handleTimeout() {
 			delete(tx.server.txTrans, tx.id)
 			return
 		}
-		//<TS 29.244 R17 §6.4>: An in-transaction retransmission keeps the original bytes and destination.
+		// TS 29.244 R17 §6.4: An in-transaction retransmission keeps the original bytes and destination.
 		// Start tx retransmission timer
 		tx.retransCount++
 		tx.log.Debugf("timeout, retransCount(%d)", tx.retransCount)

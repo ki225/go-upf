@@ -49,7 +49,7 @@ func (d *Dispatcher) retryUsageReportAtCurrentController(req *sessionReportReque
 	if peer == nil || req.attempts[peer.AddrPort().Addr().Unmap()]&reportSent != 0 {
 		return false
 	}
-	//<TS 29.244 R17 §7.2.2.4.1>: Address the new request to the current controller's SEID.
+	// TS 29.244 R17 §7.2.2.4.1: Address the new request to the current controller's SEID.
 	d.sendSessionReportRetry(req, sess, peer, sess.RemoteID, nil)
 	return true
 }
@@ -72,7 +72,7 @@ func (d *Dispatcher) redirectSessionReport(req *sessionReportRequest, sess *Sess
 	if !ok || source == nil {
 		return
 	}
-	//<TS 29.244 R17 §5.22.3 item 5 and Table 7.5.9.1-1>: Follow the endpoint indicated in the redirect response.
+	// TS 29.244 R17 §5.22.3 item 5 and Table 7.5.9.1-1: Follow the endpoint indicated in the redirect response.
 	redirect, err := field.AlternativeSMFIPAddress()
 	if err != nil {
 		return
@@ -111,7 +111,7 @@ func (d *Dispatcher) redirectSessionReport(req *sessionReportRequest, sess *Sess
 }
 
 func (d *Dispatcher) sendReroutedSessionReport(req *sessionReportRequest, sess *Session, peer *net.UDPAddr) {
-	//<TS 29.244 R17 §5.22.3 items 5–6 and Table 7.5.8.1-1>: Use header SEID zero with the previous controller's F-SEID.
+	// TS 29.244 R17 §5.22.3 items 5–6 and Table 7.5.8.1-1: Use header SEID zero with the previous controller's F-SEID.
 	old := req.OldCPFSEID
 	if old == nil {
 		old = sess.controlFSEID
@@ -132,8 +132,8 @@ func (d *Dispatcher) sendReroutedSessionReport(req *sessionReportRequest, sess *
 func (d *Dispatcher) sendSessionReportRetry(
 	req *sessionReportRequest, sess *Session, peer *net.UDPAddr, seid uint64, oldCPFSEID *ie.IE,
 ) {
-	//<TS 29.244 R17 §6.4>: A new endpoint requires a new transaction because a retransmission keeps the original endpoint.
-	//<TS 29.244 R17 §5.2.2.3.1>: Keep the UR-SEQN assigned to each Usage Report when it was generated.
+	// TS 29.244 R17 §6.4: A new endpoint requires a new transaction because a retransmission keeps the original endpoint.
+	// TS 29.244 R17 §5.2.2.3.1: Keep the UR-SEQN assigned to each Usage Report when it was generated.
 	base := *req.SessionReportRequest
 	header := *base.Header
 	header.SEID = seid
@@ -151,7 +151,7 @@ func (d *Dispatcher) sendSessionReportRetry(
 }
 
 func (d *Dispatcher) selectReportPeer(owner *PFCPAssociation, attempts map[netip.Addr]reportAttempt) *net.UDPAddr {
-	//<TS 29.244 R17 §5.22.3 item 6>: Try eligible advertised PPE=1 endpoints before PPE=0 endpoints.
+	// TS 29.244 R17 §5.22.3 item 6: Try eligible advertised PPE=1 endpoints before PPE=0 endpoints.
 	var preferred, advertised *net.UDPAddr
 	for _, alternative := range owner.reportAlternatives {
 		ip := alternative.address
@@ -220,7 +220,7 @@ func (d *Dispatcher) handleFailoverReportResponse(
 		return
 	}
 	if sess.controlVersion != req.controlVersion {
-		//<TS 29.244 R17 §6.3.5.2>: A successful response confirms delivery of the report.
+		// TS 29.244 R17 §6.3.5.2: A successful response confirms delivery of the report.
 		// Retry undelivered usage on a transient reply without applying the old controller's redirect.
 		if unknown || cause == ie.CauseRedirectionRequested {
 			d.retryUsageReportAtCurrentController(req)
@@ -240,7 +240,7 @@ func (d *Dispatcher) handleFailoverReportResponse(
 	if cause != ie.CauseRequestAccepted || rsp.CPFSEID == nil {
 		return
 	}
-	//<TS 29.244 R17 Table 7.5.9.1-1>: Use the new CP F-SEID from an accepted Report Response for subsequent session messages.
+	// TS 29.244 R17 Table 7.5.9.1-1: Use the new CP F-SEID from an accepted Report Response for subsequent session messages.
 	assoc := d.node.sessionAssociationAt(addr)
 	if assoc == nil || assoc.smfSet != sess.association.smfSet {
 		return

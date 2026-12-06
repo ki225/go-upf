@@ -60,6 +60,7 @@ func parseReplySource(control []byte, peer *net.UDPAddr) (replySource, error) {
 	return source, nil
 }
 
+// TS 29.244 4.3.3: use the request's destination IP as the response source IP.
 func (source replySource) writeResponse(conn *net.UDPConn, packet []byte, peer net.Addr) error {
 	if !source.ip.IsValid() {
 		// A socket bound to one IP already uses that source address.

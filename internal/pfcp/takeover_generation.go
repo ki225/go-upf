@@ -11,6 +11,8 @@ import (
 // Association Setup Response advertises version 1 of the extension.
 const takeoverGenerationIE = 0x8001
 
+// TS 29.244 5.9: the generation is carried as a vendor-specific IE.
+// Peers using only the standard takeover procedure may omit it.
 func newTakeoverGenerationIE(enterprise uint16, generation uint64) *ie.IE {
 	payload := make([]byte, 9)
 	payload[0] = 1
