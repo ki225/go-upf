@@ -71,7 +71,7 @@ func (d *Dispatcher) HandleResponse(
 	switch rsp := msg.(type) {
 	case *message.HeartbeatResponse:
 		if probe, ok := req.(*associationHeartbeat); ok {
-			d.handleSMFSetHeartbeatResponse(probe, rsp)
+			d.handleSMFSetHeartbeatResponse(probe, addr, rsp)
 		}
 	case *message.SessionReportResponse:
 		d.handleSessionReportResponse(rsp, addr, req)

@@ -28,6 +28,7 @@ type LocalNode struct {
 	smfSetReportFailover    bool
 	smfSetHeartbeatInterval time.Duration
 	detachedAssociations    map[*PFCPAssociation]struct{}
+	smfRecoveryTimes        map[netip.Addr]time.Time
 	pfcpIPv4Only            bool
 	sessions                *SessionStore
 	eesIdentities           sync.Map // Local SEID to immutable ees.SessionContext
@@ -84,22 +85,32 @@ func (n *LocalNode) EstablishAssociation(
 func (n *LocalNode) acceptAssociationSetup(
 	peerNodeID string, addr net.Addr, retention map[netip.Addr]struct{},
 ) (*PFCPAssociation, bool) {
-	old, exists := n.Association(peerNodeID)
-	if !exists || retention == nil {
-		return n.EstablishAssociation(peerNodeID, addr), false
+	var previous []*PFCPAssociation
+	if active, exists := n.Association(peerNodeID); exists {
+		previous = append(previous, active)
+		delete(n.associations, peerNodeID)
 	}
-	delete(n.associations, peerNodeID)
-	current := n.EstablishAssociation(peerNodeID, addr)
-	for seid := range old.sessionIDs {
-		session, err := n.Session(seid)
-		if err != nil || session.closing || !session.requestedForRetention(retention) {
-			continue
+	for detached := range n.detachedAssociations {
+		if detached.PeerNodeID == peerNodeID {
+			previous = append(previous, detached)
+			delete(n.detachedAssociations, detached)
 		}
-		session.applySessionControl(sessionControl{
-			association: current, address: session.controlAddress, seid: session.RemoteID, fseid: session.controlFSEID,
-		})
 	}
-	n.deleteAssociationSessions(old)
+	current := n.EstablishAssociation(peerNodeID, addr)
+	for _, old := range previous {
+		if retention != nil {
+			for seid := range old.sessionIDs {
+				session, err := n.Session(seid)
+				if err != nil || session.closing || !session.requestedForRetention(retention) {
+					continue
+				}
+				session.applySessionControl(sessionControl{
+					association: current, address: session.controlAddress, seid: session.RemoteID, fseid: session.controlFSEID,
+				})
+			}
+		}
+		n.deleteAssociationSessions(old)
+	}
 	return current, len(current.sessionIDs) != 0
 }
 
@@ -112,7 +123,7 @@ func (s *Session) requestedForRetention(addresses map[netip.Addr]struct{}) bool 
 			v4, _ := netip.AddrFromSlice(fseid.IPv4Address)
 			v6, _ := netip.AddrFromSlice(fseid.IPv6Address)
 			_, matchesIPv4 := addresses[v4.Unmap()]
-			_, matchesIPv6 := addresses[v6]
+			_, matchesIPv6 := addresses[v6.Unmap()]
 			return matchesIPv4 || matchesIPv6
 		}
 	}

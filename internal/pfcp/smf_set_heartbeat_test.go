@@ -1,7 +1,9 @@
 package pfcp
 
 import (
+	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -212,4 +214,84 @@ func TestSMFSetHeartbeatOverUDP(t *testing.T) {
 	require.False(t, ok)
 	_, err = node.Session(session.LocalID)
 	require.Error(t, err)
+}
+
+func TestSMFRecoveryTimestampIsPerEntity(t *testing.T) {
+	server, datapath, association, primary := newPeerGuardFixture(t, "127.0.0.2")
+	node := server.dispatcher.node
+	node.smfSetReportFailover = true
+	node.smfSetHeartbeatInterval = time.Second
+	association.smfSet = takeoverSetID
+	differentEntity := netip.MustParseAddr("127.0.0.4")
+	association.reportAlternatives = []reportAlternative{{address: differentEntity}}
+	alternate, err := net.ListenUDP("udp4", &net.UDPAddr{IP: differentEntity.AsSlice()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, alternate.Close()) })
+
+	primarySession := node.CreateSession(association, 100)
+	primarySession.controlFSEID = ie.NewFSEID(100, net.ParseIP("127.0.0.2"), nil)
+	alternateSession := node.CreateSession(association, 200)
+	alternateSession.controlFSEID = ie.NewFSEID(200, differentEntity.AsSlice(), nil)
+
+	now := time.Now()
+	heartbeat := func(peer *net.UDPConn, sequence uint32, recovery time.Time) {
+		request := message.NewHeartbeatRequest(sequence, ie.NewRecoveryTimeStamp(recovery), nil)
+		require.IsType(t, &message.HeartbeatResponse{}, exchangePeerGuardRequest(t, server, peer, request))
+	}
+	heartbeat(primary, 1, now)
+	heartbeat(alternate, 2, now.Add(time.Second))
+	require.Zero(t, datapath.deletions)
+	heartbeat(alternate, 3, now.Add(2*time.Second))
+	_, err = node.Session(alternateSession.LocalID)
+	require.Error(t, err)
+	_, err = node.Session(primarySession.LocalID)
+	require.NoError(t, err)
+	require.Equal(t, 1, datapath.deletions)
+}
+
+func TestSMFSetupAfterHeartbeatFailureRestoresRetainedMembership(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%t", retain), func(t *testing.T) {
+			server, datapath, a, peer := newPeerGuardFixture(t, "127.0.0.2")
+			d := server.dispatcher
+			node := d.node
+			b, _ := node.Association("127.0.0.3")
+			a.smfSet, b.smfSet = takeoverSetID, takeoverSetID
+			node.smfSetHeartbeatInterval = time.Second
+			node.smfSets = map[string]map[string]string{takeoverSetID: {a.PeerNodeID: "127.0.0.2"}}
+			session := node.CreateSession(a, 100)
+			session.controlFSEID = ie.NewFSEID(100, net.ParseIP("127.0.0.2"), nil)
+			now := time.Now()
+			heartbeat := func(seq uint32, stamp time.Time) {
+				req := message.NewHeartbeatRequest(seq, ie.NewRecoveryTimeStamp(stamp), nil)
+				require.IsType(t, &message.HeartbeatResponse{}, exchangePeerGuardRequest(t, server, peer, req))
+			}
+
+			heartbeat(1, now)
+			d.failSMFSetAssociation(a)
+			require.Contains(t, node.detachedAssociations, a)
+			ies := []*ie.IE{ie.NewNodeIDHeuristic(a.PeerNodeID), ie.NewRecoveryTimeStamp(now.Add(time.Hour)),
+				ie.NewCPFunctionFeatures(cpFeatureMPAS), takeoverSetIE(takeoverSetID)}
+			if retain {
+				ies = append(ies, ie.NewGroupedIE(ie.PFCPSessionRetentionInformation))
+			}
+			req := message.NewAssociationSetupRequest(2, ies...)
+			reply := exchangePeerGuardRequest(t, server, peer, req).(*message.AssociationSetupResponse)
+			require.NotContains(t, node.detachedAssociations, a)
+			if retain {
+				require.NotNil(t, reply.PFCPASRspFlags)
+				require.True(t, reply.PFCPASRspFlags.HasPSREI())
+				current, _ := node.Association(a.PeerNodeID)
+				require.Same(t, current, session.association)
+				require.Zero(t, datapath.deletions)
+				heartbeat(3, now.Add(time.Second))
+			} else {
+				require.Nil(t, reply.PFCPASRspFlags)
+			}
+			_, err := node.Session(session.LocalID)
+			require.Error(t, err)
+			require.Equal(t, 1, datapath.deletions)
+			require.Same(t, b, node.associations[b.PeerNodeID])
+		})
+	}
 }

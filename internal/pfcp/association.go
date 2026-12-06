@@ -20,7 +20,6 @@ type PFCPAssociation struct {
 	log                *logrus.Entry
 	heartbeat          *associationHeartbeat
 	heartbeatDue       time.Time
-	peerRecoveryTime   time.Time
 }
 
 type reportAlternative struct {

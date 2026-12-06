@@ -76,7 +76,7 @@ func (d *Dispatcher) isCurrentHeartbeat(probe *associationHeartbeat) bool {
 	return d.node.associations[association.PeerNodeID] == association && association.heartbeat == probe
 }
 
-func (d *Dispatcher) handleSMFSetHeartbeatResponse(probe *associationHeartbeat, response *message.HeartbeatResponse) {
+func (d *Dispatcher) handleSMFSetHeartbeatResponse(probe *associationHeartbeat, addr net.Addr, response *message.HeartbeatResponse) {
 	if !d.isCurrentHeartbeat(probe) {
 		return
 	}
@@ -84,7 +84,7 @@ func (d *Dispatcher) handleSMFSetHeartbeatResponse(probe *associationHeartbeat, 
 		d.handleSMFSetHeartbeatTimeout(probe)
 		return
 	}
-	d.observeSMFRecoveryTime(probe.association, response.RecoveryTimeStamp)
+	d.observeSMFRecoveryTime(probe.association, addr, response.RecoveryTimeStamp)
 	probe.association.heartbeat = nil
 }
 
@@ -99,29 +99,61 @@ func (d *Dispatcher) handleSMFSetHeartbeatTimeout(probe *associationHeartbeat) {
 	d.failSMFSetAssociation(probe.association)
 }
 
-func (d *Dispatcher) observeSMFRecoveryTime(association *PFCPAssociation, timestamp *ie.IE) {
-	if timestamp == nil {
+func (d *Dispatcher) observeSMFRecoveryTime(association *PFCPAssociation, addr net.Addr, timestamp *ie.IE) {
+	peer, ok := addr.(*net.UDPAddr)
+	if !ok || timestamp == nil {
 		return
 	}
+	entity := peer.AddrPort().Addr().Unmap()
 	recovery, err := timestamp.RecoveryTimeStamp()
-	if err != nil || !recovery.After(association.peerRecoveryTime) {
+	if err != nil || !entity.IsValid() {
 		return
 	}
-	// TS 23.527 4.2: learn the peer recovery timestamp from Heartbeat.
-	if !association.peerRecoveryTime.IsZero() {
-		// TS 23.527 4.4.2: a confirmed restart invalidates the sessions
-		// of that peer. The SMF Set timeout gate covers lost Heartbeats.
-		association.log.Warn("SMF has restarted; removing affected PFCP sessions")
-		d.node.DeleteAssociation(association.PeerNodeID)
-		for detached := range d.node.detachedAssociations {
-			if detached.PeerNodeID == association.PeerNodeID {
-				d.node.deleteAssociationSessions(detached)
-				delete(d.node.detachedAssociations, detached)
-			}
+	// TS 23.007 R17 19A and TS 23.527 R17 4.2: the Heartbeat source IP
+	// identifies the PFCP entity, and its timestamp survives Association Setup.
+	node := d.node
+	previous := node.smfRecoveryTimes[entity]
+	if !recovery.After(previous) {
+		return
+	}
+	if node.smfRecoveryTimes == nil {
+		node.smfRecoveryTimes = make(map[netip.Addr]time.Time)
+	}
+	node.smfRecoveryTimes[entity] = recovery
+	if previous.IsZero() {
+		return
+	}
+
+	// TS 23.527 R17 4.4.2: remove the sessions affected by this entity's restart.
+	association.log.Warnf("SMF PFCP entity %s restarted; removing affected PFCP sessions", entity)
+	node.deleteSMFEntitySessions(association, entity)
+	for detached := range node.detachedAssociations {
+		if detached.PeerNodeID == association.PeerNodeID {
+			node.deleteSMFEntitySessions(detached, entity)
 		}
-		return
 	}
-	association.peerRecoveryTime = recovery
+	if len(association.sessionIDs) == 0 && association.matchesPeer(peer) {
+		node.DeleteAssociation(association.PeerNodeID)
+	}
+}
+
+func (n *LocalNode) deleteSMFEntitySessions(association *PFCPAssociation, entity netip.Addr) {
+	addresses := map[netip.Addr]struct{}{entity.WithZone(""): {}}
+	for seid := range association.sessionIDs {
+		session, err := n.Session(seid)
+		if err != nil {
+			continue
+		}
+		if session.controlFSEID != nil || session.controlAddress != nil {
+			if !session.requestedForRetention(addresses) {
+				continue
+			}
+		} else if !association.matchesPeer(net.UDPAddrFromAddrPort(netip.AddrPortFrom(entity, 0))) {
+			continue
+		}
+		session.deletionRequested = false
+		n.DeleteSession(seid)
+	}
 }
 
 func (n *LocalNode) detachFailedAssociation(association *PFCPAssociation) {
