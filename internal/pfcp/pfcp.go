@@ -31,6 +31,7 @@ const (
 type ReceivePacket struct {
 	RemoteAddr net.Addr
 	Buf        []byte
+	replyFrom  replySource
 }
 
 type TransType int
@@ -56,7 +57,8 @@ type PfcpServer struct {
 	trToCh     chan TransactionTimeout
 	conn       *net.UDPConn
 	txTrans    map[string]*TxTransaction // key: RemoteAddr-Sequence
-	rxTrans    map[string]*RxTransaction // key: RemoteAddr-Sequence
+	rxTrans    map[string]*RxTransaction // key: local destination, remote endpoint, sequence
+	activeRx   *RxTransaction
 	txSeq      uint32
 	log        *logrus.Entry
 }
@@ -103,7 +105,10 @@ func (s *PfcpServer) main(wg *sync.WaitGroup) {
 		return
 	}
 	s.conn = conn
+	s.serve(wg)
+}
 
+func (s *PfcpServer) serve(wg *sync.WaitGroup) {
 	wg.Add(1)
 	go s.receiver(wg)
 
@@ -141,28 +146,14 @@ func (s *PfcpServer) main(wg *sync.WaitGroup) {
 				continue
 			}
 
-			trID := fmt.Sprintf("%s-%d", rcvPkt.RemoteAddr, msg.Sequence())
 			if isRequest(msg) {
-				s.log.Tracef("receive req pkt from %s", trID)
-				rx, ok := s.rxTrans[trID]
-				if !ok {
-					rx = NewRxTransaction(s, rcvPkt.RemoteAddr, msg.Sequence())
-					s.rxTrans[trID] = rx
-				}
-				needDispatch, err1 := rx.recv(msg, ok)
-				if err1 != nil {
-					s.log.Warnf("rcvCh: %v", err1)
-					continue
-				} else if !needDispatch {
-					s.log.Debugf("rcvCh: rxtr[%s] req no need to dispatch", trID)
-					continue
-				}
-				err = s.dispatcher.HandleRequest(msg, rcvPkt.RemoteAddr)
+				err = s.handleRequest(msg, rcvPkt.RemoteAddr, rcvPkt.replyFrom)
 				if err != nil {
 					s.log.Errorln(err)
 					s.log.Tracef("ignored undecodable message:\n%+v", hex.Dump(rcvPkt.Buf))
 				}
 			} else if isResponse(msg) {
+				trID := fmt.Sprintf("%s-%d", rcvPkt.RemoteAddr, msg.Sequence())
 				s.log.Tracef("receive rsp pkt from %s", trID)
 				tx, ok := s.txTrans[trID]
 				if !ok {
@@ -208,7 +199,31 @@ func (s *PfcpServer) listenUDP() (*net.UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return net.ListenUDP(network, laddr)
+	conn, err := net.ListenUDP(network, laddr)
+	if err != nil {
+		return nil, err
+	}
+	if err := enableReplySource(conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (s *PfcpServer) handleRequest(msg message.Message, addr net.Addr, source replySource) error {
+	trID := fmt.Sprintf("%s%%%d-%s-%d", source.ip, source.ifIndex, addr, msg.Sequence())
+	s.log.Tracef("receive req pkt from %s", trID)
+	if rx, ok := s.rxTrans[trID]; ok {
+		return rx.retransmit()
+	}
+
+	rx := newRxTransaction(s, trID, addr, msg.Sequence(), source)
+	s.rxTrans[trID] = rx
+	// Dispatch is synchronous. The response uses this request's transaction
+	// even when the peer reuses its sequence number at another local address.
+	s.activeRx = rx
+	defer func() { s.activeRx = nil }()
+	return s.dispatcher.HandleRequest(msg, addr)
 }
 
 func (s *PfcpServer) receiver(wg *sync.WaitGroup) {
@@ -223,9 +238,13 @@ func (s *PfcpServer) receiver(wg *sync.WaitGroup) {
 	}()
 
 	buf := make([]byte, MAX_PFCP_MSG_LEN)
+	var control []byte
+	if s.conn.LocalAddr().(*net.UDPAddr).IP.IsUnspecified() {
+		control = newPacketInfoBuffer()
+	}
 	for {
 		s.log.Tracef("receiver starts to read...")
-		n, addr, err := s.conn.ReadFrom(buf)
+		n, controlLen, _, addr, err := s.conn.ReadMsgUDP(buf, control)
 		if err != nil {
 			s.log.Errorf("%+v", err)
 			// RemoteAddr is nil only here, to notify main() that the
@@ -235,12 +254,21 @@ func (s *PfcpServer) receiver(wg *sync.WaitGroup) {
 			break
 		}
 
+		var source replySource
+		if control != nil {
+			source, err = parseReplySource(control[:controlLen], addr)
+			if err != nil {
+				s.log.Warnf("discarding PFCP packet from %s: %v", addr, err)
+				continue
+			}
+		}
 		s.log.Tracef("receiver reads message(len=%d)", n)
 		msgBuf := make([]byte, n)
 		copy(msgBuf, buf)
 		s.rcvCh <- ReceivePacket{
 			RemoteAddr: addr,
 			Buf:        msgBuf,
+			replyFrom:  source,
 		}
 	}
 }
@@ -327,14 +355,12 @@ func (s *PfcpServer) sendRspTo(msg message.Message, addr net.Addr) error {
 		return errors.Errorf("sendRspTo: invalid rsp type(%d)", msg.MessageType())
 	}
 
-	// find transaction
-	trID := fmt.Sprintf("%s-%d", addr, msg.Sequence())
-	rxtr, ok := s.rxTrans[trID]
-	if !ok {
-		return errors.Errorf("sendRspTo: rxtr(%s) not found", trID)
+	rx := s.activeRx
+	if rx == nil || rx.seq != msg.Sequence() || rx.raddr.String() != addr.String() {
+		return errors.Errorf("sendRspTo: no active request for %s sequence %d", addr, msg.Sequence())
 	}
 
-	return rxtr.send(msg)
+	return rx.send(msg)
 }
 
 func (s *PfcpServer) stopTrTimers() {

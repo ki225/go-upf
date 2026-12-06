@@ -111,9 +111,7 @@ func TestSessionModificationAuthorization(t *testing.T) {
 			if tc.nodeID != nil {
 				req.NodeID = tc.nodeID
 			}
-			rx := NewRxTransaction(s, addr, req.Sequence())
-			s.rxTrans[rx.id] = rx
-			require.NoError(t, s.dispatcher.HandleRequest(req, addr))
+			require.NoError(t, s.handleRequest(req, addr, replySource{}))
 			require.NoError(t, peer.SetReadDeadline(time.Now().Add(time.Second)))
 			buf := make([]byte, 4096)
 			n, _, err := peer.ReadFromUDP(buf)
