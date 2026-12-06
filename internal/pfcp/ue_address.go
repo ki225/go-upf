@@ -72,7 +72,8 @@ func (s *Session) resolveUEIPv4(pdi *rules.PDI) error {
 			err: fmt.Errorf("invalid address flags for CHOOSE IPv4: %#x", request.Flags)}
 	}
 	if pdi.NetworkInstance == "" {
-		return ErrMissingConditionalIE
+		return &ruleIEError{cause: ie.CauseConditionalIEMissing, ieType: ie.NetworkInstance,
+			err: fmt.Errorf("%w: Network Instance for CHOOSE IPv4", ErrMissingConditionalIE)}
 	}
 	pool := s.ueIPv4Pools[pdi.NetworkInstance]
 	if pool == nil {

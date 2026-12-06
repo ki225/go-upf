@@ -279,6 +279,12 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	}
 	rsp.CreatedUpdatedTrafficEndpoint = fteids.createdEndpoints()
 	rsp.CreatedPDR = sess.createdPDRResponseIEs(changes, fteids, false)
+	// TS 29.244 7.5.5.5: assignments made through Update PDR use Updated PDR.
+	for _, pdr := range changes.UpdatePDRs {
+		if allocated := sess.allocatedIPv4IE(pdr.PDI); allocated != nil {
+			rsp.UpdatedPDR = append(rsp.UpdatedPDR, ie.NewUpdatedPDR(ie.NewPDRID(pdr.PDRID), allocated))
+		}
+	}
 	for _, r := range usars {
 		urrInfo, ok := sess.URRIDs[r.URRID]
 		if !ok {
@@ -495,11 +501,6 @@ func (s *Session) createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *ft
 		}
 		if len(ies) > 1 {
 			result = append(result, ie.NewCreatedPDR(ies...))
-		}
-	}
-	for _, p := range changes.UpdatePDRs {
-		if allocated := s.allocatedIPv4IE(p.PDI); allocated != nil {
-			result = append(result, ie.NewCreatedPDR(ie.NewPDRID(p.PDRID), allocated))
 		}
 	}
 	return result

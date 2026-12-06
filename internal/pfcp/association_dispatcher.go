@@ -72,6 +72,12 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	if d.node.fteids.addr != nil {
 		features[0] = 0x10
 	}
+	if len(d.node.ueIPv4Pools) != 0 {
+		// TS 29.244 5.21.1 and Table 8.2.25-1: UEIP is bit 3 of octet 7.
+		// Advertise the PDR allocation path. PDIU is optional and would
+		// also allow the SMF to request allocation through a Traffic Endpoint.
+		features = []uint8{features[0], 0, 1 << 2}
+	}
 	ies := []*ie.IE{
 		newIeNodeID(d.node.NodeID),
 		ie.NewCause(ie.CauseRequestAccepted),
