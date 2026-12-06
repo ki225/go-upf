@@ -53,11 +53,14 @@ func (s *SessionStore) FindByRemoteSEID(
 	}
 
 	for _, sess := range s.sessions {
-		if sess == nil || sess.association == nil || sess.association.peerAddr == nil {
+		if sess == nil || sess.association == nil || sess.RemoteID != remoteSEID {
 			continue
 		}
-		if sess.RemoteID == remoteSEID &&
-			sess.association.peerAddr.String() == peerAddrString {
+		endpoint := sess.association.peerAddr
+		if sess.controlAddress != nil {
+			endpoint = sess.controlAddress
+		}
+		if endpoint != nil && endpoint.String() == peerAddrString {
 			return sess, nil
 		}
 	}

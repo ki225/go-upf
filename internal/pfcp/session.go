@@ -38,8 +38,8 @@ type Session struct {
 	generation       uint64
 
 	association    *PFCPAssociation // remote PFCP association that owns this session
-	controlAddress *net.UDPAddr     // report destination set by an explicit takeover
-	controlVersion uint64           // fences responses sent to the previous controller
+	controlAddress *net.UDPAddr     // CP F-SEID report destination or the takeover peer when omitted
+	controlVersion uint64           // fences responses to requests sent before an endpoint change
 
 	datapath forwarder.SessionDatapath // execution handle owned by this session
 	LocalID  uint64
@@ -52,6 +52,14 @@ type Session struct {
 	q        map[uint16]chan []byte
 	qlen     int
 	log      *logrus.Entry
+}
+
+func (s *Session) matchesControlAddress(address *net.UDPAddr) bool {
+	current := s.controlAddress
+	if current == nil {
+		current, _ = s.association.peerAddr.(*net.UDPAddr)
+	}
+	return current != nil && current.IP.Equal(address.IP) && current.Zone == address.Zone
 }
 
 func (s *Session) Push(pdrid uint16, p []byte) {

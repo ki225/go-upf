@@ -83,10 +83,9 @@ type sessionControl struct {
 	seid        uint64
 }
 
-// The caller applies the rule change before committing any change of controller.
-func (d *Dispatcher) takeoverControl(
+func (d *Dispatcher) takeoverAssociation(
 	sess *Session, req *message.SessionModificationRequest, addr net.Addr,
-) (*sessionControl, uint8, uint16) {
+) (*PFCPAssociation, uint8, uint16) {
 	if sess.association.smfSet == "" || req.NodeID == nil {
 		return nil, ie.CauseRequestRejected, 0
 	}
@@ -98,32 +97,50 @@ func (d *Dispatcher) takeoverControl(
 	if !ok || association.smfSet != sess.association.smfSet || !association.matchesPeer(addr) {
 		return nil, ie.CauseRequestRejected, 0
 	}
-	peer := addr.(*net.UDPAddr) // verified by matchesPeer
-	control := &sessionControl{
-		association: association,
-		address:     &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone},
-		seid:        sess.RemoteID,
-	}
-	if req.CPFSEID != nil {
-		fseid, err := req.CPFSEID.FSEID()
-		if err != nil || fseid.SEID == 0 || !peer.IP.Equal(fseid.IPv4Address) {
-			return nil, ie.CauseMandatoryIEIncorrect, ie.FSEID
-		}
-		control.seid = fseid.SEID
-	}
-	for localSEID := range association.sessionIDs {
-		current, err := d.node.Session(localSEID)
-		if err == nil && current.RemoteID == control.seid {
-			return nil, ie.CauseRequestRejected, 0
-		}
-	}
-	return control, ie.CauseRequestAccepted, 0
+	return association, ie.CauseRequestAccepted, 0
 }
 
-func (s *Session) changeController(control *sessionControl) {
-	delete(s.association.sessionIDs, s.LocalID)
-	control.association.sessionIDs[s.LocalID] = struct{}{}
-	s.association = control.association
+// The PFCP Association authorizes requests. The CP F-SEID independently
+// identifies the endpoint for subsequent session requests, including reports.
+func parseControlFSEID(field *ie.IE, peer *net.UDPAddr) (*net.UDPAddr, uint64, bool) {
+	fseid, err := field.FSEID()
+	if err != nil || fseid.SEID == 0 {
+		return nil, 0, false
+	}
+	v4 := fseid.IPv4Address.To4()
+	v6 := fseid.IPv6Address.To16()
+	if v6.To4() != nil || v6.IsUnspecified() || v6.IsMulticast() {
+		v6 = nil
+	}
+	if v4.IsUnspecified() || v4.IsMulticast() || v4.Equal(net.IPv4bcast) {
+		v4 = nil
+	}
+	// When both are present, prefer the family that carried the request.
+	ip := v4
+	if ip == nil || (v6 != nil && peer.IP.To4() == nil) {
+		ip = v6
+	}
+	if ip == nil {
+		return nil, 0, false
+	}
+	zone := ""
+	if ip.To4() == nil && ip.IsLinkLocalUnicast() {
+		zone = peer.Zone
+	}
+	return &net.UDPAddr{IP: ip, Port: factory.UpfPfcpDefaultPort, Zone: zone}, fseid.SEID, true
+}
+
+func (s *Session) applySessionControl(control sessionControl) {
+	transferred := s.association != control.association
+	if !transferred && s.RemoteID == control.seid && s.controlAddress != nil &&
+		s.matchesControlAddress(control.address) {
+		return
+	}
+	if transferred {
+		delete(s.association.sessionIDs, s.LocalID)
+		control.association.sessionIDs[s.LocalID] = struct{}{}
+		s.association = control.association
+	}
 	s.RemoteID = control.seid
 	s.controlAddress = control.address
 	s.controlVersion++
@@ -131,5 +148,9 @@ func (s *Session) changeController(control *sessionControl) {
 		logger_util.FieldUserPlaneSEID:    fmt.Sprintf("%#x", s.LocalID),
 		logger_util.FieldControlPlaneSEID: fmt.Sprintf("%#x", control.seid),
 	})
-	s.log.Info("PFCP session control transferred")
+	if transferred {
+		s.log.Info("PFCP session control transferred")
+	} else {
+		s.log.Debug("PFCP session CP F-SEID updated")
+	}
 }

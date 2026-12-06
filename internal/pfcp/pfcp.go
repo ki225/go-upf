@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -61,7 +62,7 @@ type PfcpServer struct {
 }
 
 func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
-	listen := fmt.Sprintf("%s:%d", cfg.Pfcp.Addr, factory.UpfPfcpDefaultPort)
+	listen := net.JoinHostPort(cfg.Pfcp.Addr, strconv.Itoa(factory.UpfPfcpDefaultPort))
 	log := logger.PfcpLog.WithField(logger_util.FieldListenAddr, listen)
 	localNode := NewLocalNode(cfg.Pfcp.NodeID, time.Now(), driver, log)
 	localNode.smfSets = cfg.Pfcp.SMFSets
@@ -96,14 +97,7 @@ func (s *PfcpServer) main(wg *sync.WaitGroup) {
 		wg.Done()
 	}()
 
-	var err error
-	laddr, err := net.ResolveUDPAddr("udp4", s.listen)
-	if err != nil {
-		s.log.Errorf("Resolve err: %+v", err)
-		return
-	}
-
-	conn, err := net.ListenUDP("udp4", laddr)
+	conn, err := s.listenUDP()
 	if err != nil {
 		s.log.Errorf("Listen err: %+v", err)
 		return
@@ -201,6 +195,20 @@ func (s *PfcpServer) main(wg *sync.WaitGroup) {
 			}
 		}
 	}
+}
+
+func (s *PfcpServer) listenUDP() (*net.UDPConn, error) {
+	network := "udp4"
+	// An explicit IPv6 listener enables IPv6 PFCP destinations. An IPv6
+	// wildcard also permits IPv4 traffic when the host supports dual stack.
+	if ip := net.ParseIP(s.cfg.Pfcp.Addr); ip != nil && ip.To4() == nil {
+		network = "udp"
+	}
+	laddr, err := net.ResolveUDPAddr(network, s.listen)
+	if err != nil {
+		return nil, err
+	}
+	return net.ListenUDP(network, laddr)
 }
 
 func (s *PfcpServer) receiver(wg *sync.WaitGroup) {

@@ -14,6 +14,7 @@ import (
 	"github.com/free5gc/go-upf/internal/forwarder"
 	"github.com/free5gc/go-upf/internal/report"
 	"github.com/free5gc/go-upf/internal/rules"
+	"github.com/free5gc/go-upf/pkg/factory"
 )
 
 const takeoverSetID = "setha.smfset.5gc.mnc093.mcc208.3gppnetwork.org"
@@ -25,6 +26,46 @@ func takeoverSetIE(id string) *ie.IE {
 		wire = append(wire, label...)
 	}
 	return ie.New(ie.SMFSetID, wire)
+}
+
+func TestIPv6ControlReportTransport(t *testing.T) {
+	peer, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer peer.Close()
+
+	cfg := &factory.Config{Pfcp: &factory.Pfcp{Addr: "::", NodeID: "127.0.0.1", RetransTimeout: time.Minute}}
+	server := NewPfcpServer(cfg, forwarder.Empty{})
+	server.listen = "[::]:0"
+	server.conn, err = server.listenUDP()
+	require.NoError(t, err)
+	defer server.conn.Close()
+	defer server.stopTrTimers()
+
+	associationAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 8805}
+	node := server.dispatcher.node
+	association := node.EstablishAssociation("127.0.0.2", associationAddr)
+	sess := node.CreateSession(association, 0x1234)
+	controlAddr, controlSEID, valid := parseControlFSEID(ie.NewFSEID(0x5678, nil, net.IPv6loopback), associationAddr)
+	require.True(t, valid)
+	require.Equal(t, 8805, controlAddr.Port)
+	controlAddr.Port = peer.LocalAddr().(*net.UDPAddr).Port // avoid competing for the fixed port in tests
+	sess.applySessionControl(sessionControl{association: association, address: controlAddr, seid: controlSEID})
+	server.dispatcher.ServeReport(&report.SessReport{SEID: sess.LocalID, Reports: []report.Report{
+		report.DLDReport{PDRID: 1, Action: report.APPLY_ACT_NOCP},
+	}})
+
+	require.NoError(t, peer.SetReadDeadline(time.Now().Add(time.Second)))
+	packet := make([]byte, 4096)
+	n, source, err := peer.ReadFromUDP(packet)
+	require.NoError(t, err)
+	require.Equal(t, "::1", source.IP.String())
+	received, err := message.Parse(packet[:n])
+	require.NoError(t, err)
+	req, ok := received.(*message.SessionReportRequest)
+	require.True(t, ok)
+	require.Equal(t, uint64(0x5678), req.SEID())
 }
 
 type takeoverTestDatapath struct {
@@ -104,17 +145,18 @@ func TestSMFSetTakeover(t *testing.T) {
 	modify(backupAddr, ie.CauseRequestRejected, newIeNodeID(backupID),
 		ie.NewFSEID(0x8888, backupAddr.IP, nil))
 	modify(backupAddr, ie.CauseMandatoryIEIncorrect, newIeNodeID(backupID),
-		ie.NewFSEID(0x5678, outsider.IP, nil))
+		ie.NewFSEID(0x5678, nil, nil))
 	// A rejected datapath operation must leave A's membership and report route intact.
+	backupReportIP := net.ParseIP("127.0.0.5")
 	modify(backupAddr, ie.CauseRuleCreationModificationFailure, newIeNodeID(backupID),
-		ie.NewFSEID(0x5678, backupAddr.IP, nil))
+		ie.NewFSEID(0x5678, backupReportIP, nil))
 	require.Same(t, owner, sess.association)
 	require.Contains(t, owner.sessionIDs, sess.LocalID)
 	require.NotContains(t, backup.sessionIDs, sess.LocalID)
 	require.Equal(t, uint64(0x1234), sess.RemoteID)
 	backend.refuseModification = false
 	rsp := modify(backupAddr, ie.CauseRequestAccepted, newIeNodeID(backupID),
-		ie.NewFSEID(0x5678, backupAddr.IP, nil))
+		ie.NewFSEID(0x5678, backupReportIP, nil))
 	require.Equal(t, uint64(0x5678), rsp.SEID())
 	require.Same(t, backup, sess.association)
 	require.Same(t, owner, sibling.association)
@@ -123,14 +165,38 @@ func TestSMFSetTakeover(t *testing.T) {
 	require.Contains(t, backup.sessionIDs, sess.LocalID)
 	modify(ownerAddr, ie.CauseRequestRejected)
 
-	d.ServeReport(&report.SessReport{SEID: sess.LocalID, Reports: []report.Report{
+	reportEvent := &report.SessReport{SEID: sess.LocalID, Reports: []report.Report{
 		report.DLDReport{PDRID: 1, Action: report.APPLY_ACT_NOCP},
-	}})
+	}}
+	d.ServeReport(reportEvent)
 	require.Equal(t, uint64(0x5678), transport.req.SEID())
-	require.Equal(t, "127.0.0.3:8805", transport.reqAddr.String())
+	require.Equal(t, "127.0.0.5:8805", transport.reqAddr.String())
+	backupOldReport, backupOldAddress := transport.req, transport.reqAddr
+	modify(backupOldAddress, ie.CauseNoEstablishedPFCPAssociation, newIeNodeID(backupID))
 	stale := message.NewSessionReportResponse(0, 0, 0, 3, 0, ie.NewCause(ie.CauseSessionContextNotFound))
 	require.NoError(t, d.HandleResponse(stale, ownerAddr, oldReport))
 	_, err := node.Session(sess.LocalID)
+	require.NoError(t, err)
+
+	// The current controller can update its CP F-SEID without changing association.
+	backupIPv6 := net.ParseIP("2001:db8::2")
+	backend.refuseModification = true
+	modify(backupAddr, ie.CauseRuleCreationModificationFailure, ie.NewFSEID(0x6790, nil, backupIPv6))
+	d.ServeReport(reportEvent)
+	require.Equal(t, uint64(0x5678), transport.req.SEID())
+	require.Equal(t, "127.0.0.5:8805", transport.reqAddr.String())
+	backend.refuseModification = false
+	rsp = modify(backupAddr, ie.CauseRequestAccepted, ie.NewFSEID(0x6790, nil, backupIPv6))
+	require.Equal(t, uint64(0x6790), rsp.SEID())
+	require.Same(t, backup, sess.association)
+	d.ServeReport(reportEvent)
+	require.Equal(t, uint64(0x6790), transport.req.SEID())
+	require.Equal(t, "[2001:db8::2]:8805", transport.reqAddr.String())
+	resolved, err := node.FindSessionByRemoteSEID(0x6790, transport.reqAddr)
+	require.NoError(t, err)
+	require.Same(t, sess, resolved)
+	require.NoError(t, d.HandleResponse(stale, backupOldAddress, backupOldReport))
+	_, err = node.Session(sess.LocalID)
 	require.NoError(t, err)
 
 	deleteReq := message.NewSessionDeletionRequest(0, 0, sess.LocalID, 4, 0)
@@ -144,7 +210,7 @@ func TestSMFSetTakeover(t *testing.T) {
 	cause, err = del.Cause.Cause()
 	require.NoError(t, err)
 	require.Equal(t, ie.CauseRequestAccepted, cause)
-	require.Equal(t, uint64(0x5678), del.SEID())
+	require.Equal(t, uint64(0x6790), del.SEID())
 	_, err = node.Session(sess.LocalID)
 	require.Error(t, err)
 	_, err = node.Session(sibling.LocalID)
