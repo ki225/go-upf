@@ -21,10 +21,11 @@ type LocalNode struct {
 	NodeID       string
 	RecoveryTime time.Time
 
-	associations  map[string]*PFCPAssociation  // key: peer Node ID
-	smfSets       map[string]map[string]string // trusted Node ID to IPv4 address per Set
-	sessions      *SessionStore
-	eesIdentities sync.Map // Local SEID to immutable ees.SessionContext
+	associations         map[string]*PFCPAssociation  // key: peer Node ID
+	smfSets              map[string]map[string]string // trusted Node ID to IPv4 address per Set
+	takeoverEnterpriseID uint16
+	sessions             *SessionStore
+	eesIdentities        sync.Map // Local SEID to immutable ees.SessionContext
 
 	fteids      fteidAllocator
 	newDatapath func(uint64) forwarder.SessionDatapath

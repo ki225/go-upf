@@ -37,9 +37,10 @@ type Session struct {
 	endpointRefs     map[uint16]*endpointRef
 	generation       uint64
 
-	association    *PFCPAssociation // remote PFCP association that owns this session
-	controlAddress *net.UDPAddr     // CP F-SEID report destination or the takeover peer when omitted
-	controlVersion uint64           // fences responses to requests sent before an endpoint change
+	association         *PFCPAssociation // remote PFCP association that owns this session
+	controlAddress      *net.UDPAddr     // CP F-SEID report destination or the takeover peer when omitted
+	controlVersion      uint64           // fences responses to requests sent before an endpoint change
+	ownershipGeneration uint64           // latest accepted explicit transfer by a fenced SMF
 
 	datapath forwarder.SessionDatapath // execution handle owned by this session
 	LocalID  uint64

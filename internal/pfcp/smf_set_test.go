@@ -216,3 +216,61 @@ func TestSMFSetTakeover(t *testing.T) {
 	_, err = node.Session(sibling.LocalID)
 	require.NoError(t, err)
 }
+
+func TestFencedTakeoverRejectsDelayedTransfers(t *testing.T) {
+	const enterprise = 32473 // documentation enterprise number for the fixture
+	nodes := []string{"smf-a.example.org", "smf-b.example.org", "smf-c.example.org"}
+	addrs := []*net.UDPAddr{
+		{IP: net.IPv4(127, 0, 0, 2), Port: 8805},
+		{IP: net.IPv4(127, 0, 0, 3), Port: 8805},
+		{IP: net.IPv4(127, 0, 0, 4), Port: 8805},
+	}
+	node := newTestPfcpServer().dispatcher.node
+	node.smfSets = map[string]map[string]string{takeoverSetID: {}}
+	node.takeoverEnterpriseID = enterprise
+	transport := &messageTransportMock{}
+	dispatch := newDispatcher(node, transport, node.log)
+	for i, id := range nodes {
+		node.smfSets[takeoverSetID][id] = addrs[i].IP.String()
+		req := message.NewAssociationSetupRequest(1, newIeNodeID(id),
+			ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(cpFeatureMPAS), takeoverSetIE(takeoverSetID))
+		require.NoError(t, dispatch.HandleRequest(req, addrs[i]))
+		rsp := transport.rsp.(*message.AssociationSetupResponse)
+		require.Equal(t, []*ie.IE{newTakeoverGenerationIE(enterprise, 0)}, rsp.IEs)
+	}
+	owner, _ := node.Association(nodes[0])
+	sess := node.CreateSession(owner, 100)
+	sess.datapath = &takeoverTestDatapath{}
+
+	modify := func(peer int, generation, cpSEID uint64, want uint8) {
+		t.Helper()
+		ies := []*ie.IE{newIeNodeID(nodes[peer]), ie.NewFSEID(cpSEID, addrs[peer].IP, nil)}
+		if generation != 0 {
+			ies = append(ies, newTakeoverGenerationIE(enterprise, generation))
+		}
+		req := message.NewSessionModificationRequest(0, 0, sess.LocalID, 2, 0, ies...)
+		wire := make([]byte, req.MarshalLen())
+		require.NoError(t, req.MarshalTo(wire))
+		parsed, err := message.Parse(wire)
+		require.NoError(t, err)
+		require.NoError(t, dispatch.HandleRequest(parsed, addrs[peer]))
+		cause, err := transport.rsp.(*message.SessionModificationResponse).Cause.Cause()
+		require.NoError(t, err)
+		require.Equal(t, want, cause)
+	}
+	modify(1, 0, 200, ie.CauseRequestRejected)
+	modify(1, 2, 200, ie.CauseRequestAccepted)
+	modify(1, 2, 200, ie.CauseRequestAccepted)
+	modify(2, 3, 300, ie.CauseRequestAccepted)
+	modify(1, 2, 200, ie.CauseRequestRejected)
+	modify(1, 3, 200, ie.CauseRequestRejected)
+	modify(2, 3, 301, ie.CauseRequestRejected)
+	require.Equal(t, uint64(3), sess.ownershipGeneration)
+	require.Equal(t, nodes[2], sess.association.PeerNodeID)
+	require.Equal(t, uint64(300), sess.RemoteID)
+
+	require.NoError(t, dispatch.HandleRequest(message.NewSessionDeletionRequest(0, 0, sess.LocalID, 3, 0), addrs[1]))
+	cause, err := transport.rsp.(*message.SessionDeletionResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, ie.CauseRequestRejected, cause)
+}
