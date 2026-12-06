@@ -236,6 +236,11 @@ func (d *Dispatcher) handleSessionModificationRequest(
 			}
 		}
 	}
+	generation, allowed := d.authorizeTakeoverGeneration(sess, req, control)
+	if !allowed {
+		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
+		return
+	}
 	eesHandler, identity := d.eesSnapshot(sess)
 	fteids := sess.newFTEIDRequest(false,
 		req.CreatePDR, req.UpdatePDR, req.CreateTrafficEndpoint, req.UpdateTrafficEndpoint)
@@ -259,6 +264,10 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	if control.association != nil {
 		sess.applySessionControl(control)
 	}
+	if generation != 0 {
+		sess.ownershipGeneration = generation
+		sess.ownershipGenerationControlVersion = sess.controlVersion
+	}
 	d.node.publishEESIdentity(sess)
 	rsp := message.NewSessionModificationResponse(
 		0,             // mp
@@ -268,6 +277,10 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		0, // pri
 		ie.NewCause(ie.CauseRequestAccepted),
 	)
+	if generation != 0 {
+		rsp.IEs = append(rsp.IEs, newTakeoverGenerationIE(d.node.takeoverEnterpriseID, generation))
+		rsp.SetLength()
+	}
 	rsp.CreatedUpdatedTrafficEndpoint = fteids.createdEndpoints()
 	for _, pdr := range changes.CreatePDRs {
 		if teid, ok := fteids.created[pdr.PDRID]; ok {

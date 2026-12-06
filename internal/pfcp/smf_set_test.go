@@ -216,3 +216,90 @@ func TestSMFSetTakeover(t *testing.T) {
 	_, err = node.Session(sibling.LocalID)
 	require.NoError(t, err)
 }
+
+func TestFencedTakeoverRejectsDelayedTransfers(t *testing.T) {
+	const enterprise = 32473 // documentation enterprise number for the fixture
+	nodes := []string{"smf-a.example.org", "smf-b.example.org", "smf-c.example.org"}
+	addrs := []*net.UDPAddr{
+		{IP: net.IPv4(127, 0, 0, 2), Port: 8805},
+		{IP: net.IPv4(127, 0, 0, 3), Port: 8805},
+		{IP: net.IPv4(127, 0, 0, 4), Port: 8805},
+	}
+	node := newTestPfcpServer().dispatcher.node
+	node.smfSets = map[string]map[string]string{takeoverSetID: {}}
+	node.takeoverEnterpriseID = enterprise
+	transport := &messageTransportMock{}
+	dispatch := newDispatcher(node, transport, node.log)
+	for i, id := range nodes {
+		node.smfSets[takeoverSetID][id] = addrs[i].IP.String()
+		req := message.NewAssociationSetupRequest(1, newIeNodeID(id),
+			ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(cpFeatureMPAS), takeoverSetIE(takeoverSetID))
+		require.NoError(t, dispatch.HandleRequest(req, addrs[i]))
+		rsp := transport.rsp.(*message.AssociationSetupResponse)
+		require.Equal(t, []*ie.IE{newTakeoverGenerationIE(enterprise, 0)}, rsp.IEs)
+	}
+	owner, _ := node.Association(nodes[0])
+	sess := node.CreateSession(owner, 100)
+	sess.datapath = &takeoverTestDatapath{}
+
+	modify := func(peer int, want uint8, ies ...*ie.IE) *message.SessionModificationResponse {
+		t.Helper()
+		req := message.NewSessionModificationRequest(0, 0, sess.LocalID, 2, 0, ies...)
+		wire := make([]byte, req.MarshalLen())
+		require.NoError(t, req.MarshalTo(wire))
+		parsed, err := message.Parse(wire)
+		require.NoError(t, err)
+		require.NoError(t, dispatch.HandleRequest(parsed, addrs[peer]))
+		rsp := transport.rsp.(*message.SessionModificationResponse)
+		cause, err := rsp.Cause.Cause()
+		require.NoError(t, err)
+		require.Equal(t, want, cause)
+		return rsp
+	}
+	fenced := func(peer int, generation, cpSEID uint64, want uint8) {
+		t.Helper()
+		rsp := modify(peer, want, newIeNodeID(nodes[peer]), ie.NewFSEID(cpSEID, addrs[peer].IP, nil),
+			newTakeoverGenerationIE(enterprise, generation))
+		if want == ie.CauseRequestAccepted {
+			require.Equal(t, []*ie.IE{newTakeoverGenerationIE(enterprise, generation)}, rsp.IEs)
+		}
+	}
+	fenced(1, 2, 200, ie.CauseRequestAccepted)
+	fenced(1, 2, 200, ie.CauseRequestAccepted)
+	fenced(2, 3, 300, ie.CauseRequestAccepted)
+	fenced(1, 2, 200, ie.CauseRequestRejected)
+	fenced(1, 3, 200, ie.CauseRequestRejected)
+	fenced(2, 3, 301, ie.CauseRequestRejected)
+	require.Equal(t, uint64(3), sess.ownershipGeneration)
+	require.Equal(t, nodes[2], sess.association.PeerNodeID)
+	require.Equal(t, uint64(300), sess.RemoteID)
+
+	require.NoError(t, dispatch.HandleRequest(message.NewSessionDeletionRequest(0, 0, sess.LocalID, 3, 0), addrs[1]))
+	cause, err := transport.rsp.(*message.SessionDeletionResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, ie.CauseRequestRejected, cause)
+
+	// A same-set SMF can take over with only its Node ID after a fenced transfer.
+	rsp := modify(0, ie.CauseRequestAccepted, newIeNodeID(nodes[0]))
+	require.Empty(t, rsp.IEs)
+	require.Equal(t, nodes[0], sess.association.PeerNodeID)
+	require.Equal(t, uint64(300), sess.RemoteID)
+
+	// A different PEN is an unknown optional IE. A standard takeover may also
+	// supply a new CP F-SEID without requesting the generation extension.
+	rsp = modify(1, ie.CauseRequestAccepted, newIeNodeID(nodes[1]), ie.NewFSEID(201, addrs[1].IP, nil),
+		newTakeoverGenerationIE(enterprise+1, 1))
+	require.Empty(t, rsp.IEs)
+	require.Equal(t, nodes[1], sess.association.PeerNodeID)
+	require.Equal(t, uint64(201), sess.RemoteID)
+
+	// The current SMF may update the CP F-SEID directly under §5.22.3 item 4.
+	modify(1, ie.CauseRequestAccepted, ie.NewFSEID(202, addrs[1].IP, nil))
+	require.Equal(t, uint64(202), sess.RemoteID)
+	fenced(1, 0, 202, ie.CauseRequestRejected)
+	fenced(1, 2, 200, ie.CauseRequestRejected)
+	fenced(1, 3, 202, ie.CauseRequestRejected)
+	fenced(2, 3, 300, ie.CauseRequestRejected)
+	require.Equal(t, uint64(3), sess.ownershipGeneration)
+	require.Equal(t, nodes[1], sess.association.PeerNodeID)
+}

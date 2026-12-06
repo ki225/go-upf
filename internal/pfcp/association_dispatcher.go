@@ -69,13 +69,16 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	if d.node.fteids.addr != nil {
 		features[0] = 0x10
 	}
-	rsp := message.NewAssociationSetupResponse(
-		req.Header.SequenceNumber,
+	ies := []*ie.IE{
 		newIeNodeID(d.node.NodeID),
 		ie.NewCause(ie.CauseRequestAccepted),
 		ie.NewRecoveryTimeStamp(d.node.RecoveryTime),
 		ie.NewUPFunctionFeatures(features...),
-	)
+	}
+	if set != "" && d.node.takeoverEnterpriseID != 0 {
+		ies = append(ies, newTakeoverGenerationIE(d.node.takeoverEnterpriseID, 0))
+	}
+	rsp := message.NewAssociationSetupResponse(req.Header.SequenceNumber, ies...)
 
 	err = d.transport.sendRspTo(rsp, addr)
 	if err != nil {

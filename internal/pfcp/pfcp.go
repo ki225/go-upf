@@ -68,6 +68,7 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 	log := logger.PfcpLog.WithField(logger_util.FieldListenAddr, listen)
 	localNode := NewLocalNode(cfg.Pfcp.NodeID, time.Now(), driver, log)
 	localNode.smfSets = cfg.Pfcp.SMFSets
+	localNode.takeoverEnterpriseID = cfg.Pfcp.TakeoverEnterpriseID
 	localNode.fteids = newFTEIDAllocator(cfg)
 	server := &PfcpServer{
 		cfg:     cfg,
