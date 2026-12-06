@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/wmnsk/go-pfcp/ie"
 
 	"github.com/free5gc/go-upf/internal/ees"
 	"github.com/free5gc/go-upf/internal/forwarder"
@@ -39,6 +40,7 @@ type Session struct {
 
 	association                       *PFCPAssociation // remote PFCP association that owns this session
 	controlAddress                    *net.UDPAddr     // CP F-SEID report destination or the takeover peer when omitted
+	controlFSEID                      *ie.IE           // full CP F-SEID when advertised by the controller
 	controlVersion                    uint64           // fences responses to requests sent before an endpoint change
 	ownershipGeneration               uint64           // latest accepted explicit transfer by a fenced SMF
 	ownershipGenerationControlVersion uint64           // control version confirmed by that transfer

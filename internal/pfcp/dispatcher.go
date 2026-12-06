@@ -81,6 +81,7 @@ func (d *Dispatcher) HandleRequestTimeout(msg message.Message, addr net.Addr) er
 	switch req := msg.(type) {
 	case *sessionReportRequest:
 		d.handleSessionReportRequestTimeout(req.SessionReportRequest, addr)
+		d.retrySessionReportAtAlternate(req, nil)
 	case *message.SessionReportRequest:
 		d.handleSessionReportRequestTimeout(req, addr)
 	default:

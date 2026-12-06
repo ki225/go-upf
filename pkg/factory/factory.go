@@ -61,6 +61,9 @@ func ReadConfig(cfgPath string) (*Config, error) {
 }
 
 func (p *Pfcp) validateSMFSets() error {
+	if p.SMFSetReportFailover && len(p.SMFSets) == 0 {
+		return errors.New("pfcp.smfSetReportFailover requires configured SMF Sets")
+	}
 	if p.TakeoverEnterpriseID == 10415 || (p.TakeoverEnterpriseID != 0 && len(p.SMFSets) == 0) {
 		return errors.New("pfcp.takeoverEnterpriseId requires a non-3GPP enterprise ID and configured SMF Sets")
 	}

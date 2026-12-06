@@ -24,6 +24,7 @@ type LocalNode struct {
 	associations         map[string]*PFCPAssociation  // key: peer Node ID
 	smfSets              map[string]map[string]string // trusted Node ID to IPv4 address per Set
 	takeoverEnterpriseID uint16
+	smfSetReportFailover bool
 	sessions             *SessionStore
 	eesIdentities        sync.Map // Local SEID to immutable ees.SessionContext
 

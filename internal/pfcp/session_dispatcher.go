@@ -92,6 +92,7 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 	// allocate a session
 	sess := d.node.CreateSession(rnode, cpSEID)
 	sess.controlAddress = controlAddr
+	sess.controlFSEID = req.CPFSEID
 	fteids := sess.newFTEIDRequest(req.PFCPSEReqFlags != nil && req.PFCPSEReqFlags.HasRESTI(),
 		req.CreatePDR, req.CreateTrafficEndpoint)
 	defer fteids.release()
@@ -226,14 +227,11 @@ func (d *Dispatcher) handleSessionModificationRequest(
 				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
 				return
 			}
+			control.fseid = req.CPFSEID
 		}
-		for localSEID := range association.sessionIDs {
-			current, err := d.node.Session(localSEID)
-			if err == nil && current != sess && current.RemoteID == control.seid &&
-				current.matchesControlAddress(control.address) {
-				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
-				return
-			}
+		if controlFSEIDInUse(d.node, sess, association, control.address, control.seid) {
+			d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
+			return
 		}
 	}
 	generation, allowed := d.authorizeTakeoverGeneration(sess, req, control)
@@ -430,6 +428,10 @@ func (d *Dispatcher) handleSessionReportResponse(
 
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
+		if bound.visited != nil {
+			d.handleFailoverReportResponse(bound, rsp, addr)
+			return
+		}
 		current, err := d.node.Session(bound.session.LocalID)
 		if err != nil || current != bound.session || current.controlVersion != bound.controlVersion {
 			return // The reporting session or controller has changed.
