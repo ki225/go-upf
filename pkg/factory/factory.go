@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/asaskevich/govalidator"
 	"github.com/pkg/errors"
@@ -61,6 +62,9 @@ func ReadConfig(cfgPath string) (*Config, error) {
 }
 
 func (p *Pfcp) validateSMFSets() error {
+	if p.SMFSetHeartbeatInterval != 0 && (!p.SMFSetReportFailover || p.SMFSetHeartbeatInterval < time.Second) {
+		return errors.New("pfcp.smfSetHeartbeatInterval requires Report failover and an interval of at least 1s")
+	}
 	if p.SMFSetReportFailover && len(p.SMFSets) == 0 {
 		return errors.New("pfcp.smfSetReportFailover requires configured SMF Sets")
 	}

@@ -63,6 +63,9 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	// if a PFCP association was already established for the Node ID
 	// received in the request, regardless of the Recovery Timestamp
 	// received in the request.
+	if old, found := d.node.Association(peerNodeID); found && d.node.monitorsSMF(old) && old.smfSet == set {
+		d.node.detachFailedAssociation(old)
+	}
 	association := d.node.EstablishAssociation(peerNodeID, addr)
 	association.smfSet = set
 	// TS 29.244 R17 §5.22.3 item 1: Association Setup can advertise alternative PFCP entities of the same SMF.

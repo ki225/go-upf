@@ -3,6 +3,7 @@ package pfcp
 import (
 	"net"
 	"net/netip"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -17,6 +18,9 @@ type PFCPAssociation struct {
 	reportAlternatives []reportAlternative
 	sessionIDs         map[uint64]struct{} // key: Local SEID
 	log                *logrus.Entry
+	heartbeat          *associationHeartbeat
+	heartbeatDue       time.Time
+	peerRecoveryTime   time.Time
 }
 
 type reportAlternative struct {

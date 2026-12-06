@@ -9,6 +9,9 @@ import (
 
 func (d *Dispatcher) handleHeartbeatRequest(req *message.HeartbeatRequest, addr net.Addr) {
 	d.log.Infoln("handleHeartbeatRequest")
+	if association := d.node.sessionAssociationAt(addr); d.node.monitorsSMF(association) {
+		d.observeSMFRecoveryTime(association, req.RecoveryTimeStamp)
+	}
 
 	rsp := message.NewHeartbeatResponse(
 		req.Header.SequenceNumber,
