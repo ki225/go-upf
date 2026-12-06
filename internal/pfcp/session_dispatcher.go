@@ -180,25 +180,37 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		return
 	}
 
+	var takeover *sessionControl
 	if !d.ownsSession(sess, addr) {
-		d.sendSessModFailRsp(req, nil, addr, ie.CauseRequestRejected)
-		return
-	}
-	if sess.closing {
-		d.sendSessModFailRsp(req, sess, addr, ie.CauseRuleCreationModificationFailure)
-		return
-	}
-	if req.NodeID != nil {
+		var cause uint8
+		var offending uint16
+		takeover, cause, offending = d.takeoverControl(sess, req, addr)
+		if cause != ie.CauseRequestAccepted {
+			if offending != 0 {
+				d.sendSessModFailRsp(req, nil, addr, cause, ie.NewOffendingIE(offending))
+			} else {
+				d.sendSessModFailRsp(req, nil, addr, cause)
+			}
+			return
+		}
+	} else if req.NodeID != nil {
 		nodeID, err := req.NodeID.NodeID()
 		if err != nil || nodeID == "" {
 			d.sendSessModFailRsp(req, sess, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.NodeID))
 			return
 		}
-		// A claimed Node ID cannot authorize takeover of this association.
 		if nodeID != sess.association.PeerNodeID {
 			d.sendSessModFailRsp(req, sess, addr, ie.CauseRequestRejected)
 			return
 		}
+	}
+	failureSession := sess
+	if takeover != nil {
+		failureSession = nil // The new controller must not receive the old CP SEID.
+	}
+	if sess.closing {
+		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRuleCreationModificationFailure)
+		return
 	}
 	eesHandler, identity := d.eesSnapshot(sess)
 	fteids := sess.newFTEIDRequest(false,
@@ -216,10 +228,13 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	if err1 != nil {
 		sess.log.Errorf("Modification rules: %v", err1)
 		cause, additionalIEs := ruleErrorResponse(err1)
-		d.sendSessModFailRsp(req, sess, addr, cause, additionalIEs...)
+		d.sendSessModFailRsp(req, failureSession, addr, cause, additionalIEs...)
 		return
 	}
 
+	if takeover != nil {
+		sess.changeController(takeover)
+	}
 	d.node.publishEESIdentity(sess)
 	rsp := message.NewSessionModificationResponse(
 		0,             // mp
@@ -379,8 +394,8 @@ func (d *Dispatcher) handleSessionReportResponse(
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
 		current, err := d.node.Session(bound.session.LocalID)
-		if err != nil || current != bound.session {
-			return // The reporting Session has already been cleaned up.
+		if err != nil || current != bound.session || current.controlVersion != bound.controlVersion {
+			return // The reporting session or controller has changed.
 		}
 		reportingSession = current
 	}

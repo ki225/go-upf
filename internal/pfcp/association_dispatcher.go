@@ -45,11 +45,25 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 		return
 	}
 
+	set, cause, offending := d.node.smfSetMembership(req, peerNodeID, addr)
+	if cause != ie.CauseRequestAccepted {
+		ies := []*ie.IE{
+			newIeNodeID(d.node.NodeID), ie.NewCause(cause), ie.NewRecoveryTimeStamp(d.node.RecoveryTime),
+		}
+		if offending != 0 {
+			ies = append(ies, ie.NewOffendingIE(offending))
+		}
+		if err := d.transport.sendRspTo(message.NewAssociationSetupResponse(req.Sequence(), ies...), addr); err != nil {
+			d.log.Errorln(err)
+		}
+		return
+	}
+
 	// deleting the existing PFCP association and associated PFCP sessions,
 	// if a PFCP association was already established for the Node ID
 	// received in the request, regardless of the Recovery Timestamp
 	// received in the request.
-	d.node.EstablishAssociation(peerNodeID, addr)
+	d.node.EstablishAssociation(peerNodeID, addr).smfSet = set
 
 	features := []uint8{0, 2}
 	if d.node.fteids.addr != nil {

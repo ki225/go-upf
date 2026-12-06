@@ -142,7 +142,9 @@ func (d *Dispatcher) retrySessionCleanup(now time.Time) {
 			continue
 		}
 		addr := active.peerAddr
-		if addr == nil {
+		if sess.controlAddress != nil {
+			addr = sess.controlAddress
+		} else if addr == nil {
 			addr, err = net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", active.PeerNodeID, factory.UpfPfcpDefaultPort))
 		}
 		if err == nil {

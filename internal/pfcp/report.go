@@ -17,7 +17,8 @@ import (
 // new Session that happens to reuse the same SEIDs.
 type sessionReportRequest struct {
 	*message.SessionReportRequest
-	session *Session
+	session        *Session
+	controlVersion uint64
 }
 
 func (d *Dispatcher) PopBufPkt(seid uint64, pdrid uint16) ([]byte, bool) {
@@ -44,10 +45,13 @@ func (d *Dispatcher) ServeReport(sr *report.SessReport) {
 		}
 	}
 
-	addr := fmt.Sprintf("%s:%d", sess.association.PeerNodeID, factory.UpfPfcpDefaultPort)
-	laddr, err := net.ResolveUDPAddr("udp4", addr)
-	if err != nil {
-		return
+	laddr := sess.controlAddress
+	if laddr == nil {
+		addr := fmt.Sprintf("%s:%d", sess.association.PeerNodeID, factory.UpfPfcpDefaultPort)
+		laddr, err = net.ResolveUDPAddr("udp4", addr)
+		if err != nil {
+			return
+		}
 	}
 
 	var usars []report.USAReport
@@ -112,7 +116,7 @@ func (d *Dispatcher) serveDLDReport(addr net.Addr, lSeid uint64, pdrid uint16) e
 		),
 	)
 
-	err = d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess}, addr)
+	err = d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess, controlVersion: sess.controlVersion}, addr)
 	return errors.Wrap(err, "serveDLDReport")
 }
 
@@ -151,7 +155,7 @@ func (d *Dispatcher) sendUSAReport(addr net.Addr, sess *Session, usars []report.
 			))
 	}
 
-	err := d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess}, addr)
+	err := d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess, controlVersion: sess.controlVersion}, addr)
 	return errors.Wrap(err, "serveUSAReport")
 }
 

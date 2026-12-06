@@ -10,6 +10,7 @@ import (
 // established through that association. Kernel-applied rule state remains owned by Session.
 type PFCPAssociation struct {
 	PeerNodeID string
+	smfSet     string
 	peerAddr   net.Addr
 	sessionIDs map[uint64]struct{} // key: Local SEID
 	log        *logrus.Entry

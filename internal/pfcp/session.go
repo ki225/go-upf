@@ -1,6 +1,7 @@
 package pfcp
 
 import (
+	"net"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -36,7 +37,9 @@ type Session struct {
 	endpointRefs     map[uint16]*endpointRef
 	generation       uint64
 
-	association *PFCPAssociation // remote PFCP association that owns this session
+	association    *PFCPAssociation // remote PFCP association that owns this session
+	controlAddress *net.UDPAddr     // report destination set by an explicit takeover
+	controlVersion uint64           // fences responses sent to the previous controller
 
 	datapath forwarder.SessionDatapath // execution handle owned by this session
 	LocalID  uint64

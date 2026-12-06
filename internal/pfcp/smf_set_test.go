@@ -1,0 +1,152 @@
+package pfcp
+
+import (
+	"errors"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/wmnsk/go-pfcp/ie"
+	"github.com/wmnsk/go-pfcp/message"
+
+	"github.com/free5gc/go-upf/internal/forwarder"
+	"github.com/free5gc/go-upf/internal/report"
+	"github.com/free5gc/go-upf/internal/rules"
+)
+
+const takeoverSetID = "setha.smfset.5gc.mnc093.mcc208.3gppnetwork.org"
+
+func takeoverSetIE(id string) *ie.IE {
+	wire := []byte{0}
+	for _, label := range strings.Split(id, ".") {
+		wire = append(wire, byte(len(label)))
+		wire = append(wire, label...)
+	}
+	return ie.New(ie.SMFSetID, wire)
+}
+
+type takeoverTestDatapath struct {
+	forwarder.SessionDatapath
+	refuseModification bool
+}
+
+func (d *takeoverTestDatapath) Modify(*rules.RuleChangeSet) (*forwarder.ApplyResult, error) {
+	if d.refuseModification {
+		return nil, errors.New("datapath refused modification")
+	}
+	return &forwarder.ApplyResult{}, nil
+}
+
+func (d *takeoverTestDatapath) Cleanup(rules *rules.RuleChangeSet) (*forwarder.ApplyResult, error) {
+	return &forwarder.ApplyResult{Removed: forwarder.RemovedRules{FARs: rules.RemoveFARs}}, nil
+}
+
+func TestSMFSetTakeover(t *testing.T) {
+	const ownerID, backupID, otherID = "smf-a.example.org", "smf-b.example.org", "smf-c.example.org"
+	const otherSet = "setother.smfset.5gc.mnc093.mcc208.3gppnetwork.org"
+	ownerAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 45780}
+	backupAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 3), Port: 45781}
+	outsider := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 4), Port: 45782}
+	node := newTestPfcpServer().dispatcher.node
+	node.smfSets = map[string]map[string]string{
+		takeoverSetID: {ownerID: ownerAddr.IP.String(), backupID: backupAddr.IP.String()},
+		otherSet:      {otherID: outsider.IP.String()},
+	}
+	transport := &messageTransportMock{}
+	d := newDispatcher(node, transport, node.log)
+	associate := func(id string, addr net.Addr, set *ie.IE, want uint8) {
+		t.Helper()
+		req := message.NewAssociationSetupRequest(1, newIeNodeID(id),
+			ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(cpFeatureMPAS), set)
+		require.NoError(t, d.HandleRequest(req, addr))
+		rsp, ok := transport.rsp.(*message.AssociationSetupResponse)
+		require.True(t, ok)
+		cause, err := rsp.Cause.Cause()
+		require.NoError(t, err)
+		require.Equal(t, want, cause)
+		if want == ie.CauseRequestAccepted {
+			require.False(t, rsp.UPFunctionFeatures.HasMPAS(), "full MPAS is not yet advertised")
+		}
+	}
+	associate(ownerID, ownerAddr, takeoverSetIE(takeoverSetID), ie.CauseRequestAccepted)
+	associate(backupID, outsider, takeoverSetIE(takeoverSetID), ie.CauseRequestRejected)
+	associate(backupID, backupAddr, ie.NewSMFSetID(takeoverSetID), ie.CauseMandatoryIEIncorrect)
+	associate(backupID, backupAddr, takeoverSetIE(takeoverSetID), ie.CauseRequestAccepted)
+	associate(otherID, outsider, takeoverSetIE(otherSet), ie.CauseRequestAccepted)
+	owner, _ := node.Association(ownerID)
+	backup, _ := node.Association(backupID)
+	sess := node.CreateSession(owner, 0x1234)
+	sibling := node.CreateSession(owner, 0x2000)
+	node.CreateSession(backup, 0x8888)
+	sess.FARIDs[7] = &rules.FARConfig{FARID: 7}
+	backend := &takeoverTestDatapath{refuseModification: true}
+	sess.datapath = backend
+	// Bind an outstanding report to the old controller before requesting takeover.
+	require.NoError(t, d.serveDLDReport(ownerAddr, sess.LocalID, 1))
+	oldReport := transport.req
+	modify := func(addr net.Addr, want uint8, extras ...*ie.IE) *message.SessionModificationResponse {
+		t.Helper()
+		ies := append([]*ie.IE{ie.NewUpdateFAR(ie.NewFARID(7), ie.NewApplyAction(2))}, extras...)
+		req := message.NewSessionModificationRequest(0, 0, sess.LocalID, 2, 0, ies...)
+		require.NoError(t, d.HandleRequest(req, addr))
+		rsp, ok := transport.rsp.(*message.SessionModificationResponse)
+		require.True(t, ok)
+		cause, err := rsp.Cause.Cause()
+		require.NoError(t, err)
+		require.Equal(t, want, cause)
+		return rsp
+	}
+	modify(backupAddr, ie.CauseRequestRejected)
+	modify(backupAddr, ie.CauseRequestRejected, newIeNodeID(ownerID))
+	modify(outsider, ie.CauseRequestRejected, newIeNodeID(otherID))
+	modify(backupAddr, ie.CauseRequestRejected, newIeNodeID(backupID),
+		ie.NewFSEID(0x8888, backupAddr.IP, nil))
+	modify(backupAddr, ie.CauseMandatoryIEIncorrect, newIeNodeID(backupID),
+		ie.NewFSEID(0x5678, outsider.IP, nil))
+	// A rejected datapath operation must leave A's membership and report route intact.
+	modify(backupAddr, ie.CauseRuleCreationModificationFailure, newIeNodeID(backupID),
+		ie.NewFSEID(0x5678, backupAddr.IP, nil))
+	require.Same(t, owner, sess.association)
+	require.Contains(t, owner.sessionIDs, sess.LocalID)
+	require.NotContains(t, backup.sessionIDs, sess.LocalID)
+	require.Equal(t, uint64(0x1234), sess.RemoteID)
+	backend.refuseModification = false
+	rsp := modify(backupAddr, ie.CauseRequestAccepted, newIeNodeID(backupID),
+		ie.NewFSEID(0x5678, backupAddr.IP, nil))
+	require.Equal(t, uint64(0x5678), rsp.SEID())
+	require.Same(t, backup, sess.association)
+	require.Same(t, owner, sibling.association)
+	require.Same(t, backend, sess.datapath)
+	require.NotContains(t, owner.sessionIDs, sess.LocalID)
+	require.Contains(t, backup.sessionIDs, sess.LocalID)
+	modify(ownerAddr, ie.CauseRequestRejected)
+
+	d.ServeReport(&report.SessReport{SEID: sess.LocalID, Reports: []report.Report{
+		report.DLDReport{PDRID: 1, Action: report.APPLY_ACT_NOCP},
+	}})
+	require.Equal(t, uint64(0x5678), transport.req.SEID())
+	require.Equal(t, "127.0.0.3:8805", transport.reqAddr.String())
+	stale := message.NewSessionReportResponse(0, 0, 0, 3, 0, ie.NewCause(ie.CauseSessionContextNotFound))
+	require.NoError(t, d.HandleResponse(stale, ownerAddr, oldReport))
+	_, err := node.Session(sess.LocalID)
+	require.NoError(t, err)
+
+	deleteReq := message.NewSessionDeletionRequest(0, 0, sess.LocalID, 4, 0)
+	require.NoError(t, d.HandleRequest(deleteReq, ownerAddr))
+	del := transport.rsp.(*message.SessionDeletionResponse)
+	cause, err := del.Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, ie.CauseRequestRejected, cause)
+	require.NoError(t, d.HandleRequest(deleteReq, backupAddr))
+	del = transport.rsp.(*message.SessionDeletionResponse)
+	cause, err = del.Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, ie.CauseRequestAccepted, cause)
+	require.Equal(t, uint64(0x5678), del.SEID())
+	_, err = node.Session(sess.LocalID)
+	require.Error(t, err)
+	_, err = node.Session(sibling.LocalID)
+	require.NoError(t, err)
+}

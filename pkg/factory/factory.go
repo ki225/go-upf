@@ -2,7 +2,9 @@ package factory
 
 import (
 	"net"
+	"net/netip"
 	"os"
+	"strings"
 
 	"github.com/asaskevich/govalidator"
 	"github.com/pkg/errors"
@@ -50,7 +52,36 @@ func ReadConfig(cfgPath string) (*Config, error) {
 	if err != nil {
 		return nil, errors.Errorf("cfg.Pfcp.NodeID[%s] can't be resolved", cfg.Pfcp.NodeID)
 	}
+	if err := cfg.Pfcp.validateSMFSets(); err != nil {
+		return nil, err
+	}
 
 	cfg.Print()
 	return cfg, nil
+}
+
+func (p *Pfcp) validateSMFSets() error {
+	peers := make(map[string]bool)
+	addresses := make(map[netip.Addr]bool)
+	for set, members := range p.SMFSets {
+		if set != strings.ToLower(set) || !strings.Contains(set, ".") ||
+			strings.HasSuffix(set, ".") || !govalidator.IsDNSName(set) || len(members) == 0 {
+			return errors.Errorf("pfcp.smfSets: invalid SMF Set %q", set)
+		}
+		for nodeID, address := range members {
+			ip, err := netip.ParseAddr(address)
+			if nodeID == "" || err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() {
+				return errors.Errorf("pfcp.smfSets: invalid member %q at %q in %q", nodeID, address, set)
+			}
+			if peers[nodeID] {
+				return errors.Errorf("pfcp.smfSets: Node ID %q belongs to multiple sets", nodeID)
+			}
+			if addresses[ip] {
+				return errors.Errorf("pfcp.smfSets: address %s belongs to multiple Node IDs", ip)
+			}
+			peers[nodeID] = true
+			addresses[ip] = true
+		}
+	}
+	return nil
 }
