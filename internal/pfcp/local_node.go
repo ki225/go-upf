@@ -3,6 +3,7 @@ package pfcp
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -76,6 +77,50 @@ func (n *LocalNode) EstablishAssociation(
 	n.associations[peerNodeID] = association
 	association.log.Infoln("New PFCP association")
 	return association
+}
+
+// TS 29.244 6.2.6.2.2: a new Setup replaces the existing association.
+// Preserve only the explicitly requested sessions and keep their CP F-SEIDs.
+func (n *LocalNode) acceptAssociationSetup(
+	peerNodeID string, addr net.Addr, retention map[netip.Addr]struct{},
+) (*PFCPAssociation, bool) {
+	old, exists := n.Association(peerNodeID)
+	if !exists || retention == nil {
+		return n.EstablishAssociation(peerNodeID, addr), false
+	}
+	delete(n.associations, peerNodeID)
+	current := n.EstablishAssociation(peerNodeID, addr)
+	for seid := range old.sessionIDs {
+		session, err := n.Session(seid)
+		if err != nil || session.closing || !session.requestedForRetention(retention) {
+			continue
+		}
+		session.applySessionControl(sessionControl{
+			association: current, address: session.controlAddress, seid: session.RemoteID, fseid: session.controlFSEID,
+		})
+	}
+	n.deleteAssociationSessions(old)
+	return current, len(current.sessionIDs) != 0
+}
+
+func (s *Session) requestedForRetention(addresses map[netip.Addr]struct{}) bool {
+	if len(addresses) == 0 {
+		return true
+	}
+	if s.controlFSEID != nil {
+		if fseid, err := s.controlFSEID.FSEID(); err == nil {
+			v4, _ := netip.AddrFromSlice(fseid.IPv4Address)
+			v6, _ := netip.AddrFromSlice(fseid.IPv6Address)
+			_, matchesIPv4 := addresses[v4.Unmap()]
+			_, matchesIPv6 := addresses[v6]
+			return matchesIPv4 || matchesIPv6
+		}
+	}
+	if s.controlAddress == nil {
+		return false
+	}
+	_, matches := addresses[s.controlAddress.AddrPort().Addr().Unmap().WithZone("")]
+	return matches
 }
 
 // DeleteAssociation removes an association and all sessions established through it.

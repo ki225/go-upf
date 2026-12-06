@@ -109,7 +109,16 @@ func (d *Dispatcher) observeSMFRecoveryTime(association *PFCPAssociation, timest
 	}
 	// TS 23.527 4.2: learn the peer recovery timestamp from Heartbeat.
 	if !association.peerRecoveryTime.IsZero() {
-		d.failSMFSetAssociation(association)
+		// TS 23.527 4.4.2: a confirmed restart invalidates the sessions
+		// of that peer. The SMF Set timeout gate covers lost Heartbeats.
+		association.log.Warn("SMF has restarted; removing affected PFCP sessions")
+		d.node.DeleteAssociation(association.PeerNodeID)
+		for detached := range d.node.detachedAssociations {
+			if detached.PeerNodeID == association.PeerNodeID {
+				d.node.deleteAssociationSessions(detached)
+				delete(d.node.detachedAssociations, detached)
+			}
+		}
 		return
 	}
 	association.peerRecoveryTime = recovery

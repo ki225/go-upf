@@ -2,6 +2,7 @@ package pfcp
 
 import (
 	"net"
+	"net/netip"
 
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
@@ -46,6 +47,14 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	}
 
 	set, cause, offending := d.node.smfSetMembership(req, peerNodeID, addr)
+	var retention map[netip.Addr]struct{}
+	if cause == ie.CauseRequestAccepted {
+		var valid bool
+		retention, valid = sessionRetentionAddresses(req.PFCPSessionRetentionInformation)
+		if !valid {
+			cause, offending = ie.CauseMandatoryIEIncorrect, ie.PFCPSessionRetentionInformation
+		}
+	}
 	if cause != ie.CauseRequestAccepted {
 		ies := []*ie.IE{
 			newIeNodeID(d.node.NodeID), ie.NewCause(cause), ie.NewRecoveryTimeStamp(d.node.RecoveryTime),
@@ -59,14 +68,7 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 		return
 	}
 
-	// deleting the existing PFCP association and associated PFCP sessions,
-	// if a PFCP association was already established for the Node ID
-	// received in the request, regardless of the Recovery Timestamp
-	// received in the request.
-	if old, found := d.node.Association(peerNodeID); found && d.node.monitorsSMF(old) && old.smfSet == set {
-		d.node.detachFailedAssociation(old)
-	}
-	association := d.node.EstablishAssociation(peerNodeID, addr)
+	association, retained := d.node.acceptAssociationSetup(peerNodeID, addr, retention)
 	association.smfSet = set
 	// TS 29.244 R17 §5.22.3 item 1: Association Setup can advertise alternative PFCP entities of the same SMF.
 	association.updateReportAlternatives(req.AlternativeSMFIPAddress)
@@ -81,6 +83,9 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 		ie.NewRecoveryTimeStamp(d.node.RecoveryTime),
 		ie.NewUPFunctionFeatures(features...),
 	}
+	if retained {
+		ies = append(ies, ie.NewPFCPASRspFlags(1))
+	}
 	if set != "" && d.node.takeoverEnterpriseID != 0 {
 		ies = append(ies, newTakeoverGenerationIE(d.node.takeoverEnterpriseID, 0))
 	}
@@ -91,6 +96,34 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 		d.log.Errorln(err)
 		return
 	}
+}
+
+// TS 29.244 7.4.4.1: an empty retention information group requests all
+// sessions. A group with CP entity addresses selects only those entities.
+func sessionRetentionAddresses(field *ie.IE) (map[netip.Addr]struct{}, bool) {
+	if field == nil {
+		return nil, true
+	}
+	fields, err := field.PFCPSessionRetentionInformation()
+	if err != nil {
+		return nil, false
+	}
+	addresses := make(map[netip.Addr]struct{})
+	for _, child := range fields {
+		if child.Type != ie.CPPFCPEntityIPAddress {
+			continue
+		}
+		fields, err := child.CPPFCPEntityIPAddress()
+		if err != nil || (!fields.HasIPv4() && !fields.HasIPv6()) {
+			return nil, false
+		}
+		for _, ip := range []net.IP{fields.IPv4Address, fields.IPv6Address} {
+			if address, ok := netip.AddrFromSlice(ip); ok {
+				addresses[address.Unmap()] = struct{}{}
+			}
+		}
+	}
+	return addresses, true
 }
 
 func (d *Dispatcher) handleAssociationUpdateRequest(
