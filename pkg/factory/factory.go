@@ -68,7 +68,13 @@ func (c *Config) UEIPv4Pools() (map[string]netip.Prefix, error) {
 	pools := make(map[string]netip.Prefix)
 	for _, dnn := range c.DnnList {
 		if dnn.UEIPv4Pool == "" {
+			if dnn.UEIPv4PoolIdentity != "" {
+				return nil, errors.Errorf("dnnList: UE IPv4 pool identity requires a pool for %q", dnn.Dnn)
+			}
 			continue
+		}
+		if len(dnn.UEIPv4PoolIdentity) > 255 || (dnn.UEIPv4PoolIdentity == "" && len(dnn.Dnn) > 255) {
+			return nil, errors.Errorf("dnnList: UE IPv4 pool identity exceeds 255 bytes for %q", dnn.Dnn)
 		}
 		pool, err := netip.ParsePrefix(dnn.UEIPv4Pool)
 		network, netErr := netip.ParsePrefix(dnn.Cidr)

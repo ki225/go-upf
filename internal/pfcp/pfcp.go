@@ -74,8 +74,19 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 	localNode.fteids = newFTEIDAllocator(cfg)
 	if pools, err := cfg.UEIPv4Pools(); err == nil {
 		localNode.ueIPv4Pools = make(map[string]*ueIPv4Pool, len(pools))
-		for dnn, prefix := range pools {
-			localNode.ueIPv4Pools[dnn] = &ueIPv4Pool{prefix: prefix, used: make(map[netip.Addr]bool)}
+		for _, dnn := range cfg.DnnList {
+			prefix, exists := pools[dnn.Dnn]
+			if !exists {
+				continue
+			}
+			identity := dnn.UEIPv4PoolIdentity
+			if identity == "" {
+				identity = dnn.Dnn
+			}
+			localNode.ueIPv4Pools[dnn.Dnn] = &ueIPv4Pool{
+				prefix: prefix, identity: identity, used: make(map[netip.Addr]*Session),
+				allocateAfter: localNode.RecoveryTime.Add(ueIPv4RecoveryWindow),
+			}
 		}
 	}
 	server := &PfcpServer{

@@ -27,8 +27,9 @@ type URRInfo struct {
 }
 
 type Session struct {
-	ueIPv4Pools  map[string]*ueIPv4Pool
-	ueIPv4Leases map[*ueIPv4Pool]netip.Addr
+	ueIPv4Pools        map[string]*ueIPv4Pool
+	ueIPv4Leases       map[*ueIPv4Pool]netip.Addr
+	ueIPv4Reservations map[netip.Addr]*ueIPv4Pool
 	// Cleanup state is owned by this Session and the PFCP event loop.
 	closing           bool
 	cleanupAttempts   int

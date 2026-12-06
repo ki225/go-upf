@@ -13,6 +13,7 @@ import (
 // QERIDs/URRIDs replace the relationship set. No generic clear marker is invented
 // for fields whose PFCP encoding does not provide one.
 type PDRConfig struct {
+	UEIPv4PoolIdentity string
 	PDRID              uint16
 	Precedence         *uint32
 	PDI                *PDI

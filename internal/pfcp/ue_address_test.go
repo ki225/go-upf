@@ -9,13 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
+
+	"github.com/free5gc/go-upf/internal/forwarder"
+	"github.com/free5gc/go-upf/pkg/factory"
 )
 
 func TestPFCPAllocatesAndReleasesUEIPv4(t *testing.T) {
 	server, driver, _, peer := newPeerGuardFixture(t, "127.0.0.2")
 	node := server.dispatcher.node
 	node.ueIPv4Pools = map[string]*ueIPv4Pool{
-		"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]bool)},
+		"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]*Session)},
 	}
 
 	newPDI := func(flags uint8) *ie.IE {
@@ -88,7 +91,7 @@ func TestPFCPAdvertisesUEIPOnlyWithIPv4Pools(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		if enabled {
 			server.dispatcher.node.ueIPv4Pools = map[string]*ueIPv4Pool{
-				"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]bool)},
+				"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]*Session)},
 			}
 		}
 		seq := uint32(1)
@@ -117,7 +120,7 @@ func TestPFCPAdvertisesUEIPOnlyWithIPv4Pools(t *testing.T) {
 func TestPFCPUpdatePDRAllocatesNewUEIPv4(t *testing.T) {
 	server, _, _, peer := newPeerGuardFixture(t, "127.0.0.2")
 	server.dispatcher.node.ueIPv4Pools = map[string]*ueIPv4Pool{
-		"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]bool)},
+		"internet": {prefix: netip.MustParsePrefix("10.61.0.0/30"), used: make(map[netip.Addr]*Session)},
 	}
 	source := ie.NewSourceInterface(ie.SrcInterfaceCore)
 	network := ie.NewNetworkInstance("internet")
@@ -147,4 +150,59 @@ func TestPFCPUpdatePDRAllocatesNewUEIPv4(t *testing.T) {
 	addr, err := fields[1].UEIPAddress()
 	require.NoError(t, err)
 	require.Equal(t, "10.61.0.1", addr.IPv4Address.String())
+}
+
+func TestPFCPIPv4RecoveryPreservesRestoredAddress(t *testing.T) {
+	server, _, _, peer := newPeerGuardFixture(t, "127.0.0.2")
+	node := server.dispatcher.node
+	cfg := &factory.Config{Pfcp: &factory.Pfcp{Addr: "127.0.0.1", NodeID: "127.0.0.1"},
+		DnnList: []factory.DnnList{{Dnn: "internet", Cidr: "10.61.0.0/24", UEIPv4Pool: "10.61.0.0/30",
+			UEIPv4PoolIdentity: "ue-pool"}}}
+	// Construct the pools as a new UPF does, then use the UDP fixture's datapath.
+	restarted := NewPfcpServer(cfg, forwarder.Empty{}).dispatcher.node
+	node.ueIPv4Pools = restarted.ueIPv4Pools
+	pool := node.ueIPv4Pools["internet"]
+	require.Equal(t, restarted.RecoveryTime.Add(ueIPv4RecoveryWindow), pool.allocateAfter)
+
+	establish := func(seq uint32, address *ie.IE, identity string, restore bool) *message.SessionEstablishmentResponse {
+		pdr := []*ie.IE{ie.NewPDRID(1), ie.NewPrecedence(100), ie.NewPDI(
+			ie.NewSourceInterface(ie.SrcInterfaceCore), ie.NewNetworkInstance("internet"), address)}
+		if identity != "" {
+			pdr = append(pdr, ie.NewUEIPAddressPoolIdentity(identity))
+		}
+		fields := []*ie.IE{ie.NewNodeIDHeuristic("127.0.0.2"),
+			ie.NewFSEID(uint64(seq), net.ParseIP("127.0.0.2"), nil), ie.NewCreatePDR(pdr...)}
+		if restore {
+			fields = append(fields, ie.NewPFCPSEReqFlags(1))
+		}
+		req := message.NewSessionEstablishmentRequest(0, 0, 0, seq, 0, fields...)
+		return exchangePeerGuardRequest(t, server, peer, req).(*message.SessionEstablishmentResponse)
+	}
+	cause := func(rsp *message.SessionEstablishmentResponse) uint8 {
+		value, err := rsp.Cause.Cause()
+		require.NoError(t, err)
+		return value
+	}
+	choose := ie.NewUEIPAddress(ueIPChooseV4, "", "", 0, 0)
+	explicit := ie.NewUEIPAddress(ueIPHasV4, "10.61.0.1", "", 0, 0)
+	require.Equal(t, ie.CauseNoResourcesAvailable, cause(establish(1, choose, "ue-pool", false)))
+	require.Equal(t, ie.CauseRequestAccepted, cause(establish(2, explicit, "", true)))
+	require.Equal(t, ie.CauseRuleCreationModificationFailure, cause(establish(3, explicit, "", true)))
+	unavailable := ie.NewUEIPAddress(ueIPHasV4, "10.61.0.3", "", 0, 0)
+	require.Equal(t, uint8(86), cause(establish(7, unavailable, "", true)))
+
+	pool.allocateAfter = time.Time{}
+	rejected := establish(4, choose, "another-pool", false)
+	require.Equal(t, ie.CauseMandatoryIEIncorrect, cause(rejected))
+	offending, err := rejected.OffendingIE.OffendingIE()
+	require.NoError(t, err)
+	require.Equal(t, uint16(ie.UEIPAddressPoolIdentity), offending)
+
+	assigned := establish(5, choose, "ue-pool", false)
+	require.Equal(t, ie.CauseRequestAccepted, cause(assigned))
+	require.Len(t, assigned.CreatedPDR, 1)
+	value, err := assigned.CreatedPDR[0].UEIPAddress()
+	require.NoError(t, err)
+	require.Equal(t, "10.61.0.2", value.IPv4Address.String())
+	require.Equal(t, causeUEIPPoolExhausted, cause(establish(6, choose, "", false)))
 }

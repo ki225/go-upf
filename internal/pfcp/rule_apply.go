@@ -19,7 +19,7 @@ func (s *Session) applyRuleChanges(
 		return nil, fmt.Errorf("%w: session cleanup pending", ErrRuleCreationModificationFailed)
 	}
 	defer s.releaseUnusedUEIPv4()
-	if err := s.resolveUEIPv4Changes(changes); err != nil {
+	if err := s.resolveUEIPv4Changes(changes, fteids); err != nil {
 		return nil, err
 	}
 	state, err := s.ValidateRuleState(changes)

@@ -281,7 +281,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 	rsp.CreatedPDR = sess.createdPDRResponseIEs(changes, fteids, false)
 	// TS 29.244 7.5.5.5: assignments made through Update PDR use Updated PDR.
 	for _, pdr := range changes.UpdatePDRs {
-		if allocated := sess.allocatedIPv4IE(pdr.PDI); allocated != nil {
+		if allocated := fteids.allocatedIPv4IE(pdr.PDRID); allocated != nil {
 			rsp.UpdatedPDR = append(rsp.UpdatedPDR, ie.NewUpdatedPDR(ie.NewPDRID(pdr.PDRID), allocated))
 		}
 	}
@@ -494,7 +494,7 @@ func (s *Session) createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *ft
 				ies = append(ies, fteids.fteid(teid))
 			}
 		}
-		if allocated := s.allocatedIPv4IE(p.PDI); allocated != nil {
+		if allocated := fteids.allocatedIPv4IE(p.PDRID); allocated != nil {
 			ies = append(ies, allocated)
 		} else if establish && p.PDI != nil && p.PDI.UEIPAddress != nil {
 			ies = append(ies, ie.NewUEIPAddress(2, p.PDI.UEIPAddress.IPv4Address.String(), "", 0, 0))
@@ -578,6 +578,12 @@ func ruleErrorResponse(err error) (uint8, []*ie.IE) {
 		return ie.CauseConditionalIEMissing, nil
 	case errors.Is(err, errUEIPPoolExhausted):
 		return causeUEIPPoolExhausted, nil
+	case errors.Is(err, errUEIPRecoveryInProgress):
+		return ie.CauseNoResourcesAvailable, nil
+	case errors.Is(err, errUEIPRestoreUnavailable):
+		return 86, nil // TS 29.244 R17 Table 8.2.1-1: requested restoration resource unavailable.
+	case errors.Is(err, errUEIPAddressInUse):
+		return ie.CauseRuleCreationModificationFailure, nil
 	case errors.Is(err, errUEIPUnsupported):
 		return ie.CauseServiceNotSupported, nil
 
