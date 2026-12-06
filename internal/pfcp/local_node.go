@@ -30,6 +30,7 @@ type LocalNode struct {
 	eesIdentities        sync.Map // Local SEID to immutable ees.SessionContext
 
 	fteids      fteidAllocator
+	ueIPv4Pools map[string]*ueIPv4Pool
 	newDatapath func(uint64) forwarder.SessionDatapath
 	log         *logrus.Entry
 }
@@ -146,6 +147,7 @@ func (n *LocalNode) CreateSession(
 	association.sessionIDs[sess.LocalID] = struct{}{}
 	sess.association = association
 	sess.fteids = &n.fteids
+	sess.ueIPv4Pools = n.ueIPv4Pools
 	sess.trafficEndpoints = make(map[uint8]*trafficEndpoint)
 	sess.endpointRefs = make(map[uint16]*endpointRef)
 	sess.log = association.log.WithFields(

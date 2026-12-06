@@ -55,9 +55,35 @@ func ReadConfig(cfgPath string) (*Config, error) {
 	if err := cfg.Pfcp.validateSMFSets(); err != nil {
 		return nil, err
 	}
+	if _, err := cfg.UEIPv4Pools(); err != nil {
+		return nil, err
+	}
 
 	cfg.Print()
 	return cfg, nil
+}
+
+// UEIPv4Pools returns the configured DHCP-independent pools for PFCP allocation.
+func (c *Config) UEIPv4Pools() (map[string]netip.Prefix, error) {
+	pools := make(map[string]netip.Prefix)
+	for _, dnn := range c.DnnList {
+		if dnn.UEIPv4Pool == "" {
+			continue
+		}
+		pool, err := netip.ParsePrefix(dnn.UEIPv4Pool)
+		network, netErr := netip.ParsePrefix(dnn.Cidr)
+		if err != nil || netErr != nil || !pool.Addr().Is4() || !network.Addr().Is4() ||
+			pool.Bits() < network.Bits() || pool.Bits() > 30 || !network.Contains(pool.Masked().Addr()) {
+			return nil, errors.Errorf("dnnList: invalid UE IPv4 pool %q for %q", dnn.UEIPv4Pool, dnn.Dnn)
+		}
+		for name, existing := range pools {
+			if name == dnn.Dnn || existing.Overlaps(pool) {
+				return nil, errors.Errorf("dnnList: overlapping or duplicate UE IPv4 pools for %q and %q", name, dnn.Dnn)
+			}
+		}
+		pools[dnn.Dnn] = pool.Masked()
+	}
+	return pools, nil
 }
 
 func (p *Pfcp) validateSMFSets() error {

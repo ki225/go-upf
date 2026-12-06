@@ -113,7 +113,7 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 	}
 
 	d.node.publishEESIdentity(sess)
-	createdPDRs := createdPDRResponseIEs(changes, fteids)
+	createdPDRs := sess.createdPDRResponseIEs(changes, fteids, true)
 
 	var v4 net.IP
 	addrv4, err := net.ResolveIPAddr("ip4", d.node.NodeID)
@@ -278,12 +278,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		rsp.SetLength()
 	}
 	rsp.CreatedUpdatedTrafficEndpoint = fteids.createdEndpoints()
-	for _, pdr := range changes.CreatePDRs {
-		if teid, ok := fteids.created[pdr.PDRID]; ok {
-			rsp.CreatedPDR = append(rsp.CreatedPDR,
-				ie.NewCreatedPDR(ie.NewPDRID(pdr.PDRID), fteids.fteid(teid)))
-		}
-	}
+	rsp.CreatedPDR = sess.createdPDRResponseIEs(changes, fteids, false)
 	for _, r := range usars {
 		urrInfo, ok := sess.URRIDs[r.URRID]
 		if !ok {
@@ -484,7 +479,7 @@ func (d *Dispatcher) handleSessionReportRequestTimeout(
 }
 
 // createdPDRResponseIEs uses decoded PFCP metadata, never a datapath plan or IE retained by the driver.
-func createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest) []*ie.IE {
+func (s *Session) createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest, establish bool) []*ie.IE {
 	var result []*ie.IE
 	for _, p := range changes.CreatePDRs {
 		ies := []*ie.IE{ie.NewPDRID(p.PDRID)}
@@ -493,11 +488,18 @@ func createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest) [
 				ies = append(ies, fteids.fteid(teid))
 			}
 		}
-		if p.PDI != nil && p.PDI.UEIPAddress != nil {
+		if allocated := s.allocatedIPv4IE(p.PDI); allocated != nil {
+			ies = append(ies, allocated)
+		} else if establish && p.PDI != nil && p.PDI.UEIPAddress != nil {
 			ies = append(ies, ie.NewUEIPAddress(2, p.PDI.UEIPAddress.IPv4Address.String(), "", 0, 0))
 		}
 		if len(ies) > 1 {
 			result = append(result, ie.NewCreatedPDR(ies...))
+		}
+	}
+	for _, p := range changes.UpdatePDRs {
+		if allocated := s.allocatedIPv4IE(p.PDI); allocated != nil {
+			result = append(result, ie.NewCreatedPDR(ie.NewPDRID(p.PDRID), allocated))
 		}
 	}
 	return result
@@ -573,6 +575,10 @@ func ruleErrorResponse(err error) (uint8, []*ie.IE) {
 
 	case errors.Is(err, ErrMissingConditionalIE):
 		return ie.CauseConditionalIEMissing, nil
+	case errors.Is(err, errUEIPPoolExhausted):
+		return causeUEIPPoolExhausted, nil
+	case errors.Is(err, errUEIPUnsupported):
+		return ie.CauseServiceNotSupported, nil
 
 	case errors.Is(err, ErrInvalidFTEIDAllocation):
 		return ie.CauseInvalidFTEIDAllocationOption, nil

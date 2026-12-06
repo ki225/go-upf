@@ -108,6 +108,7 @@ func (s *Session) cleanup() ([]report.USAReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.releaseUnusedUEIPv4()
 	for id, endpoint := range s.trafficEndpoints {
 		s.fteids.drop(endpoint.localTEID())
 		delete(s.trafficEndpoints, id)

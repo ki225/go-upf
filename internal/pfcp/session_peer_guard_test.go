@@ -25,6 +25,10 @@ func (d *peerGuardDriver) Establish(*rules.RuleChangeSet) (*forwarder.ApplyResul
 	return &forwarder.ApplyResult{}, nil
 }
 
+func (d *peerGuardDriver) Modify(*rules.RuleChangeSet) (*forwarder.ApplyResult, error) {
+	return &forwarder.ApplyResult{}, nil
+}
+
 func (d *peerGuardDriver) Cleanup(changes *rules.RuleChangeSet) (*forwarder.ApplyResult, error) {
 	d.deletions++
 	return removedRules(changes), nil

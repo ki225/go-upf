@@ -57,6 +57,7 @@ type IfInfo struct {
 type DnnList struct {
 	Dnn             string `yaml:"dnn"             valid:"required"`
 	Cidr            string `yaml:"cidr"            valid:"required,cidr"`
+	UEIPv4Pool      string `yaml:"ueIPv4Pool,omitempty" valid:"optional,cidr"`
 	NatIfName       string `yaml:"natifname"       valid:"optional"`
 	NatIfCIDR       string `yaml:"natIfCIDR"       valid:"optional,cidr"`
 	IPForwardEnable bool   `yaml:"ipForwardEnable" valid:"optional"`
