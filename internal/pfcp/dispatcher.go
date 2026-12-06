@@ -20,10 +20,11 @@ type messageTransport interface {
 // Request, response and report handlers are called synchronously by PfcpServer's
 // event loop; they are not a concurrent Session API.
 type Dispatcher struct {
-	eesHandler func() func(report.SessReport, ees.SessionContext)
-	node       *LocalNode
-	transport  messageTransport
-	log        *logrus.Entry
+	hasPendingReport func(*Session) bool
+	eesHandler       func() func(report.SessReport, ees.SessionContext)
+	node             *LocalNode
+	transport        messageTransport
+	log              *logrus.Entry
 
 	completedDeletions map[uint64]completedDeletion
 }
