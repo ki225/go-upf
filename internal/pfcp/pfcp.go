@@ -209,6 +209,7 @@ func (s *PfcpServer) listenUDP() (*net.UDPConn, error) {
 		conn.Close()
 		return nil, err
 	}
+	s.dispatcher.node.pfcpIPv4Only = network == "udp4"
 	return conn, nil
 }
 

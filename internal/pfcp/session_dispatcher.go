@@ -17,12 +17,7 @@ import (
 // hasPeerAssociation checks the current association records using the
 // transport address instead of trusting the Node ID supplied by a request.
 func (d *Dispatcher) hasPeerAssociation(addr net.Addr) bool {
-	for _, node := range d.node.associations {
-		if node.matchesPeer(addr) {
-			return true
-		}
-	}
-	return false
+	return d.node.sessionAssociationAt(addr) != nil
 }
 
 func (d *Dispatcher) ownsSession(sess *Session, addr net.Addr) bool {
@@ -30,7 +25,8 @@ func (d *Dispatcher) ownsSession(sess *Session, addr net.Addr) bool {
 }
 
 func (d *Dispatcher) ownsAssociation(association *PFCPAssociation, addr net.Addr) bool {
-	return association.matchesPeer(addr) && d.node.associations[association.PeerNodeID] == association
+	return association != nil && d.node.associations[association.PeerNodeID] == association &&
+		(association.matchesPeer(addr) || d.node.sessionAssociationAt(addr) == association)
 }
 
 func (d *Dispatcher) eesSnapshot(sess *Session) (func(report.SessReport, ees.SessionContext), ees.SessionContext) {
@@ -92,6 +88,7 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 	// allocate a session
 	sess := d.node.CreateSession(rnode, cpSEID)
 	sess.controlAddress = controlAddr
+	//<TS 29.244 R17 §5.22.3 item 6>: Retain the full CP F-SEID assigned at establishment for report reselection.
 	sess.controlFSEID = req.CPFSEID
 	fteids := sess.newFTEIDRequest(req.PFCPSEReqFlags != nil && req.PFCPSEReqFlags.HasRESTI(),
 		req.CreatePDR, req.CreateTrafficEndpoint)
@@ -220,6 +217,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		control.association = association
 		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
 		control.seid = sess.RemoteID
+		//<TS 29.244 R17 §5.22.3 item 4>: Session Modification may assign a new CP address, SEID, or both.
 		if req.CPFSEID != nil {
 			var valid bool
 			control.address, control.seid, valid = parseControlFSEID(req.CPFSEID, peer)
@@ -428,7 +426,7 @@ func (d *Dispatcher) handleSessionReportResponse(
 
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
-		if bound.visited != nil {
+		if bound.attempts != nil {
 			d.handleFailoverReportResponse(bound, rsp, addr)
 			return
 		}

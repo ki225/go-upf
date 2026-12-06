@@ -96,7 +96,8 @@ func (d *Dispatcher) takeoverAssociation(
 		return nil, ie.CauseMandatoryIEIncorrect, ie.NodeID
 	}
 	association, ok := d.node.Association(nodeID)
-	if !ok || association.smfSet != sess.association.smfSet || !association.matchesPeer(addr) {
+	//<TS 29.244 R17 §5.22.3 item 3>: Accept a takeover Modification from an established association in the same SMF Set.
+	if !ok || association.smfSet != sess.association.smfSet || !d.ownsAssociation(association, addr) {
 		return nil, ie.CauseRequestRejected, 0
 	}
 	return association, ie.CauseRequestAccepted, 0
