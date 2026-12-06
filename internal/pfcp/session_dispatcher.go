@@ -343,7 +343,8 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 	addr net.Addr,
 ) {
 	d.log.Infoln("handleSessionDeletionRequest")
-	if !d.hasPeerAssociation(addr) {
+	requester := d.node.sessionAssociationAt(addr)
+	if requester == nil {
 		d.sendSessDelFailRsp(req, addr, ie.CauseNoEstablishedPFCPAssociation)
 		return
 	}
@@ -359,7 +360,10 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 		d.sendSessDelFailRsp(req, addr, ie.CauseSessionContextNotFound)
 		return
 	}
-	if !d.ownsSession(sess, addr) {
+	// TS 29.244 5.22.3 (3): an established association in the same SMF Set
+	// may delete the session directly using its UP F-SEID (7.5.6).
+	if !d.ownsSession(sess, addr) &&
+		(sess.association.smfSet == "" || requester.smfSet != sess.association.smfSet) {
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
@@ -402,7 +406,7 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 
 	if cleanupErr == nil {
 		d.completedDeletions[lSeid] = completedDeletion{
-			association: sess.association,
+			association: requester,
 			remoteSEID:  sess.RemoteID,
 			reports:     rsp.UsageReport,
 			expiresAt:   time.Now().Add(deletionReplayWindow),
