@@ -17,12 +17,7 @@ import (
 // hasPeerAssociation checks the current association records using the
 // transport address instead of trusting the Node ID supplied by a request.
 func (d *Dispatcher) hasPeerAssociation(addr net.Addr) bool {
-	for _, node := range d.node.associations {
-		if node.matchesPeer(addr) {
-			return true
-		}
-	}
-	return false
+	return d.node.sessionAssociationAt(addr) != nil
 }
 
 func (d *Dispatcher) ownsSession(sess *Session, addr net.Addr) bool {
@@ -30,7 +25,8 @@ func (d *Dispatcher) ownsSession(sess *Session, addr net.Addr) bool {
 }
 
 func (d *Dispatcher) ownsAssociation(association *PFCPAssociation, addr net.Addr) bool {
-	return association.matchesPeer(addr) && d.node.associations[association.PeerNodeID] == association
+	return association != nil && d.node.associations[association.PeerNodeID] == association &&
+		(association.matchesPeer(addr) || d.node.sessionAssociationAt(addr) == association)
 }
 
 func (d *Dispatcher) eesSnapshot(sess *Session) (func(report.SessReport, ees.SessionContext), ees.SessionContext) {
@@ -92,6 +88,8 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 	// allocate a session
 	sess := d.node.CreateSession(rnode, cpSEID)
 	sess.controlAddress = controlAddr
+	//<TS 29.244 R17 §5.22.3 item 6>: Retain the full CP F-SEID assigned at establishment for report reselection.
+	sess.controlFSEID = req.CPFSEID
 	fteids := sess.newFTEIDRequest(req.PFCPSEReqFlags != nil && req.PFCPSEReqFlags.HasRESTI(),
 		req.CreatePDR, req.CreateTrafficEndpoint)
 	defer fteids.release()
@@ -219,6 +217,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		control.association = association
 		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
 		control.seid = sess.RemoteID
+		//<TS 29.244 R17 §5.22.3 item 4>: Session Modification may assign a new CP address, SEID, or both.
 		if req.CPFSEID != nil {
 			var valid bool
 			control.address, control.seid, valid = parseControlFSEID(req.CPFSEID, peer)
@@ -226,14 +225,11 @@ func (d *Dispatcher) handleSessionModificationRequest(
 				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
 				return
 			}
+			control.fseid = req.CPFSEID
 		}
-		for localSEID := range association.sessionIDs {
-			current, err := d.node.Session(localSEID)
-			if err == nil && current != sess && current.RemoteID == control.seid &&
-				current.matchesControlAddress(control.address) {
-				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
-				return
-			}
+		if controlFSEIDInUse(d.node, sess, association, control.address, control.seid) {
+			d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
+			return
 		}
 	}
 	generation, allowed := d.authorizeTakeoverGeneration(sess, req, control)
@@ -430,6 +426,10 @@ func (d *Dispatcher) handleSessionReportResponse(
 
 	var reportingSession *Session
 	if bound, ok := req.(*sessionReportRequest); ok {
+		if bound.attempts != nil {
+			d.handleFailoverReportResponse(bound, rsp, addr)
+			return
+		}
 		current, err := d.node.Session(bound.session.LocalID)
 		if err != nil || current != bound.session || current.controlVersion != bound.controlVersion {
 			return // The reporting session or controller has changed.

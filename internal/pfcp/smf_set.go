@@ -1,6 +1,7 @@
 package pfcp
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"strings"
@@ -81,6 +82,7 @@ type sessionControl struct {
 	association *PFCPAssociation
 	address     *net.UDPAddr
 	seid        uint64
+	fseid       *ie.IE
 }
 
 func (d *Dispatcher) takeoverAssociation(
@@ -94,7 +96,8 @@ func (d *Dispatcher) takeoverAssociation(
 		return nil, ie.CauseMandatoryIEIncorrect, ie.NodeID
 	}
 	association, ok := d.node.Association(nodeID)
-	if !ok || association.smfSet != sess.association.smfSet || !association.matchesPeer(addr) {
+	//<TS 29.244 R17 §5.22.3 item 3>: Accept a takeover Modification from an established association in the same SMF Set.
+	if !ok || association.smfSet != sess.association.smfSet || !d.ownsAssociation(association, addr) {
 		return nil, ie.CauseRequestRejected, 0
 	}
 	return association, ie.CauseRequestAccepted, 0
@@ -134,6 +137,12 @@ func (s *Session) applySessionControl(control sessionControl) {
 	transferred := s.association != control.association
 	if !transferred && s.RemoteID == control.seid && s.controlAddress != nil &&
 		s.matchesControlAddress(control.address) {
+		// A change to the non-selected address in a dual-stack F-SEID
+		// also invalidates reports identifying the previous F-SEID.
+		if control.fseid != nil && (s.controlFSEID == nil || !bytes.Equal(s.controlFSEID.Payload, control.fseid.Payload)) {
+			s.controlFSEID = control.fseid
+			s.controlVersion++
+		}
 		return
 	}
 	if transferred {
@@ -143,6 +152,7 @@ func (s *Session) applySessionControl(control sessionControl) {
 	}
 	s.RemoteID = control.seid
 	s.controlAddress = control.address
+	s.controlFSEID = control.fseid
 	s.controlVersion++
 	s.log = control.association.log.WithFields(logrus.Fields{
 		logger_util.FieldUserPlaneSEID:    fmt.Sprintf("%#x", s.LocalID),

@@ -63,7 +63,10 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	// if a PFCP association was already established for the Node ID
 	// received in the request, regardless of the Recovery Timestamp
 	// received in the request.
-	d.node.EstablishAssociation(peerNodeID, addr).smfSet = set
+	association := d.node.EstablishAssociation(peerNodeID, addr)
+	association.smfSet = set
+	//<TS 29.244 R17 §5.22.3 item 1>: Association Setup can advertise alternative PFCP entities of the same SMF.
+	association.updateReportAlternatives(req.AlternativeSMFIPAddress)
 
 	features := []uint8{0, 2}
 	if d.node.fteids.addr != nil {
@@ -117,7 +120,8 @@ func (d *Dispatcher) handleAssociationUpdateRequest(
 		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
 		return
 	}
-	// The UP function keeps no feature of the CP function, nor any other information that the request updates
+	//<TS 29.244 R17 §5.22.3 item 1>: Association Update can refresh the advertised alternative PFCP addresses.
+	node.updateReportAlternatives(req.AlternativeSMFIPAddress)
 	d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted)
 }
 

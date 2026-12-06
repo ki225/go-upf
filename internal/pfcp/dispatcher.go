@@ -81,6 +81,10 @@ func (d *Dispatcher) HandleRequestTimeout(msg message.Message, addr net.Addr) er
 	switch req := msg.(type) {
 	case *sessionReportRequest:
 		d.handleSessionReportRequestTimeout(req.SessionReportRequest, addr)
+		//<TS 29.244 R17 §5.22.3 item 6>: Reselect a PFCP endpoint when the current CP F-SEID address is unresponsive.
+		if !d.retryUsageReportAtCurrentController(req) {
+			d.retrySessionReportAtAlternate(req)
+		}
 	case *message.SessionReportRequest:
 		d.handleSessionReportRequestTimeout(req, addr)
 	default:

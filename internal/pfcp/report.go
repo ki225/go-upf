@@ -3,6 +3,7 @@ package pfcp
 import (
 	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/pkg/errors"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -19,6 +20,7 @@ type sessionReportRequest struct {
 	*message.SessionReportRequest
 	session        *Session
 	controlVersion uint64
+	attempts       map[netip.Addr]reportAttempt
 }
 
 func (d *Dispatcher) PopBufPkt(seid uint64, pdrid uint16) ([]byte, bool) {
@@ -116,7 +118,7 @@ func (d *Dispatcher) serveDLDReport(addr net.Addr, lSeid uint64, pdrid uint16) e
 		),
 	)
 
-	err = d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess, controlVersion: sess.controlVersion}, addr)
+	err = d.sendSessionReport(req, sess, addr)
 	return errors.Wrap(err, "serveDLDReport")
 }
 
@@ -155,7 +157,7 @@ func (d *Dispatcher) sendUSAReport(addr net.Addr, sess *Session, usars []report.
 			))
 	}
 
-	err := d.transport.sendReqTo(&sessionReportRequest{SessionReportRequest: req, session: sess, controlVersion: sess.controlVersion}, addr)
+	err := d.sendSessionReport(req, sess, addr)
 	return errors.Wrap(err, "serveUSAReport")
 }
 
