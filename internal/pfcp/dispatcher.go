@@ -69,6 +69,10 @@ func (d *Dispatcher) HandleResponse(
 	req message.Message,
 ) error {
 	switch rsp := msg.(type) {
+	case *message.HeartbeatResponse:
+		if probe, ok := req.(*associationHeartbeat); ok {
+			d.handleSMFSetHeartbeatResponse(probe, addr, rsp)
+		}
 	case *message.SessionReportResponse:
 		d.handleSessionReportResponse(rsp, addr, req)
 	default:
@@ -79,6 +83,8 @@ func (d *Dispatcher) HandleResponse(
 
 func (d *Dispatcher) HandleRequestTimeout(msg message.Message, addr net.Addr) error {
 	switch req := msg.(type) {
+	case *associationHeartbeat:
+		d.handleSMFSetHeartbeatTimeout(req)
 	case *sessionReportRequest:
 		d.handleSessionReportRequestTimeout(req.SessionReportRequest, addr)
 		// TS 29.244 R17 §5.22.3 item 6: Reselect a PFCP endpoint when the current CP F-SEID address is unresponsive.

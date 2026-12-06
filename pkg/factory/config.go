@@ -36,6 +36,8 @@ type Pfcp struct {
 	TakeoverEnterpriseID uint16 `yaml:"takeoverEnterpriseId,omitempty" valid:"-"`
 	// SMFSetReportFailover enables Report reselection for configured SMF Sets.
 	SMFSetReportFailover bool `yaml:"smfSetReportFailover,omitempty" valid:"-"`
+	// SMFSetHeartbeatInterval enables active monitoring of established SMF Set peers.
+	SMFSetHeartbeatInterval time.Duration `yaml:"smfSetHeartbeatInterval,omitempty" valid:"-"`
 	// StrictFTEIDAllocation rejects a new PDR whose Local F-TEID the SMF allocated (TS 29.244 clause 5.5.1).
 	// It is off while free5GC's SMF allocates the F-TEIDs itself.
 	StrictFTEIDAllocation bool `yaml:"strictFTEIDAllocation" valid:"optional"`

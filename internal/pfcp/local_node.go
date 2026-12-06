@@ -3,6 +3,7 @@ package pfcp
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -21,13 +22,16 @@ type LocalNode struct {
 	NodeID       string
 	RecoveryTime time.Time
 
-	associations         map[string]*PFCPAssociation  // key: peer Node ID
-	smfSets              map[string]map[string]string // trusted Node ID to IPv4 address per Set
-	takeoverEnterpriseID uint16
-	smfSetReportFailover bool
-	pfcpIPv4Only         bool
-	sessions             *SessionStore
-	eesIdentities        sync.Map // Local SEID to immutable ees.SessionContext
+	associations            map[string]*PFCPAssociation  // key: peer Node ID
+	smfSets                 map[string]map[string]string // trusted Node ID to IPv4 address per Set
+	takeoverEnterpriseID    uint16
+	smfSetReportFailover    bool
+	smfSetHeartbeatInterval time.Duration
+	detachedAssociations    map[*PFCPAssociation]struct{}
+	smfRecoveryTimes        map[netip.Addr]time.Time
+	pfcpIPv4Only            bool
+	sessions                *SessionStore
+	eesIdentities           sync.Map // Local SEID to immutable ees.SessionContext
 
 	fteids      fteidAllocator
 	newDatapath func(uint64) forwarder.SessionDatapath
@@ -74,6 +78,60 @@ func (n *LocalNode) EstablishAssociation(
 	n.associations[peerNodeID] = association
 	association.log.Infoln("New PFCP association")
 	return association
+}
+
+// TS 29.244 6.2.6.2.2: a new Setup replaces the existing association.
+// Preserve only the explicitly requested sessions and keep their CP F-SEIDs.
+func (n *LocalNode) acceptAssociationSetup(
+	peerNodeID string, addr net.Addr, retention map[netip.Addr]struct{},
+) (*PFCPAssociation, bool) {
+	var previous []*PFCPAssociation
+	if active, exists := n.Association(peerNodeID); exists {
+		previous = append(previous, active)
+		delete(n.associations, peerNodeID)
+	}
+	for detached := range n.detachedAssociations {
+		if detached.PeerNodeID == peerNodeID {
+			previous = append(previous, detached)
+			delete(n.detachedAssociations, detached)
+		}
+	}
+	current := n.EstablishAssociation(peerNodeID, addr)
+	for _, old := range previous {
+		if retention != nil {
+			for seid := range old.sessionIDs {
+				session, err := n.Session(seid)
+				if err != nil || session.closing || !session.requestedForRetention(retention) {
+					continue
+				}
+				session.applySessionControl(sessionControl{
+					association: current, address: session.controlAddress, seid: session.RemoteID, fseid: session.controlFSEID,
+				})
+			}
+		}
+		n.deleteAssociationSessions(old)
+	}
+	return current, len(current.sessionIDs) != 0
+}
+
+func (s *Session) requestedForRetention(addresses map[netip.Addr]struct{}) bool {
+	if len(addresses) == 0 {
+		return true
+	}
+	if s.controlFSEID != nil {
+		if fseid, err := s.controlFSEID.FSEID(); err == nil {
+			v4, _ := netip.AddrFromSlice(fseid.IPv4Address)
+			v6, _ := netip.AddrFromSlice(fseid.IPv6Address)
+			_, matchesIPv4 := addresses[v4.Unmap()]
+			_, matchesIPv6 := addresses[v6.Unmap()]
+			return matchesIPv4 || matchesIPv6
+		}
+	}
+	if s.controlAddress == nil {
+		return false
+	}
+	_, matches := addresses[s.controlAddress.AddrPort().Addr().Unmap().WithZone("")]
+	return matches
 }
 
 // DeleteAssociation removes an association and all sessions established through it.

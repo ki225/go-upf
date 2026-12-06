@@ -22,6 +22,10 @@ func (d *Dispatcher) sendSessionReport(req *message.SessionReportRequest, sess *
 	bound := &sessionReportRequest{SessionReportRequest: req, session: sess, controlVersion: sess.controlVersion}
 	if peer, ok := addr.(*net.UDPAddr); ok && d.node.smfSetReportFailover && sess.association.smfSet != "" && !sess.closing {
 		bound.attempts = map[netip.Addr]reportAttempt{peer.AddrPort().Addr().Unmap(): reportSent}
+		if current, _ := d.node.Association(sess.association.PeerNodeID); current != sess.association && d.node.monitorsSMF(sess.association) {
+			d.retrySessionReportAtAlternate(bound)
+			return nil
+		}
 	}
 	return d.transport.sendReqTo(bound, addr)
 }

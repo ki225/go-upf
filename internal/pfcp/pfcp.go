@@ -70,6 +70,7 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 	localNode.smfSets = cfg.Pfcp.SMFSets
 	localNode.takeoverEnterpriseID = cfg.Pfcp.TakeoverEnterpriseID
 	localNode.smfSetReportFailover = cfg.Pfcp.SMFSetReportFailover
+	localNode.smfSetHeartbeatInterval = cfg.Pfcp.SMFSetHeartbeatInterval
 	localNode.fteids = newFTEIDAllocator(cfg)
 	server := &PfcpServer{
 		cfg:     cfg,
@@ -124,6 +125,7 @@ func (s *PfcpServer) serve(wg *sync.WaitGroup) {
 		select {
 		case now := <-cleanupTicker.C:
 			s.dispatcher.retrySessionCleanup(now)
+			s.dispatcher.probeSMFSets(now)
 		case sr := <-s.srCh:
 			s.log.Tracef("receive SessReport from srCh")
 			s.dispatcher.ServeReport(&sr)
@@ -444,6 +446,8 @@ func isResponse(msg message.Message) bool {
 func setReqSeq(msgtmp message.Message, seq uint32) {
 	switch msg := msgtmp.(type) {
 	case *message.HeartbeatRequest:
+		msg.SetSequenceNumber(seq)
+	case *associationHeartbeat:
 		msg.SetSequenceNumber(seq)
 	case *message.PFDManagementRequest:
 		msg.SetSequenceNumber(seq)
