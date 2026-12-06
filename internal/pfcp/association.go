@@ -28,7 +28,7 @@ func (n *PFCPAssociation) updateReportAlternatives(fields []*ie.IE) {
 	if n.smfSet == "" || len(fields) == 0 {
 		return
 	}
-	//<TS 29.244 R17 §8.2.129>: PPE is bit 3 of the Alternative SMF IP Address IE's first payload octet.
+	// TS 29.244 R17 §8.2.129: PPE is bit 3 of the Alternative SMF IP Address IE's first payload octet.
 	const preferredPFCPFlag = 1 << 2
 	var alternatives []reportAlternative
 	for _, field := range fields {

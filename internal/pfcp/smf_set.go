@@ -17,6 +17,8 @@ import (
 // TS 29.244 Table 8.2.58-1 puts MPAS in bit 6 of the first CP feature octet.
 const cpFeatureMPAS uint8 = 1 << 5
 
+// TS 29.244 5.22.3 (1): peers establish separate associations by Node ID
+// and identify membership through the common SMF Set ID.
 func (n *LocalNode) smfSetMembership(req *message.AssociationSetupRequest, nodeID string, addr net.Addr) (string, uint8, uint16) {
 	if len(n.smfSets) == 0 {
 		return "", ie.CauseRequestAccepted, 0
@@ -96,15 +98,15 @@ func (d *Dispatcher) takeoverAssociation(
 		return nil, ie.CauseMandatoryIEIncorrect, ie.NodeID
 	}
 	association, ok := d.node.Association(nodeID)
-	//<TS 29.244 R17 §5.22.3 item 3>: Accept a takeover Modification from an established association in the same SMF Set.
+	// TS 29.244 R17 §5.22.3 item 3: Accept a takeover Modification from an established association in the same SMF Set.
 	if !ok || association.smfSet != sess.association.smfSet || !d.ownsAssociation(association, addr) {
 		return nil, ie.CauseRequestRejected, 0
 	}
 	return association, ie.CauseRequestAccepted, 0
 }
 
-// The PFCP Association authorizes requests. The CP F-SEID independently
-// identifies the endpoint for subsequent session requests, including reports.
+// TS 29.244 5.8.1 and 5.22.3 (4): the CP F-SEID can advertise a different IP.
+// Use it as the destination for subsequent session requests, including reports.
 func parseControlFSEID(field *ie.IE, peer *net.UDPAddr) (*net.UDPAddr, uint64, bool) {
 	fseid, err := field.FSEID()
 	if err != nil || fseid.SEID == 0 {
