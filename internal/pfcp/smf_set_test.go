@@ -35,8 +35,9 @@ func TestSharedSMFEndpointRetainsSessionsOnAssociationUpdate(t *testing.T) {
 	node.smfSets = map[string]map[string]string{takeoverSetID: {takeoverSetID: vip.IP.String()}}
 	transport := &messageTransportMock{}
 	dispatcher := newDispatcher(node, transport, node.log)
+	const ssetFeature = 1 << 3
 	setup := message.NewAssociationSetupRequest(1, newIeNodeID(takeoverSetID),
-		ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(cpFeatureSSET))
+		ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(ssetFeature))
 
 	require.NoError(t, dispatcher.HandleRequest(setup, other))
 	cause, err := transport.rsp.(*message.AssociationSetupResponse).Cause.Cause()
