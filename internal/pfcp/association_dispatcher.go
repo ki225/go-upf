@@ -126,6 +126,10 @@ func (d *Dispatcher) handleAssociationUpdateRequest(
 		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
 		return
 	}
+	if node.smfSet == node.PeerNodeID && node.smfSet != "" && len(req.AlternativeSMFIPAddress) != 0 {
+		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
+		return
+	}
 	// TS 29.244 R17 §5.22.3 item 1: Association Update can refresh the advertised alternative PFCP addresses.
 	node.updateReportAlternatives(req.AlternativeSMFIPAddress)
 	d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted)

@@ -14,8 +14,11 @@ import (
 	logger_util "github.com/free5gc/util/logger"
 )
 
-// TS 29.244 Table 8.2.58-1 puts MPAS in bit 6 of the first CP feature octet.
-const cpFeatureMPAS uint8 = 1 << 5
+// TS 29.244 Table 8.2.58-1 puts SSET and MPAS in bits 5 and 6.
+const (
+	cpFeatureSSET uint8 = 1 << 4
+	cpFeatureMPAS uint8 = 1 << 5
+)
 
 // TS 29.244 5.22.3 (1): peers establish separate associations by Node ID
 // and identify membership through the common SMF Set ID.
@@ -30,12 +33,29 @@ func (n *LocalNode) smfSetMembership(req *message.AssociationSetupRequest, nodeI
 		}
 	}
 
+	setID := strings.ToLower(nodeID)
+	vip, shared := n.smfSets[setID][setID]
 	if req.CPFunctionFeatures == nil {
+		if shared {
+			return "", ie.CauseConditionalIEMissing, ie.CPFunctionFeatures
+		}
 		return "", ie.CauseRequestAccepted, 0
 	}
 	features, err := req.CPFunctionFeatures.CPFunctionFeatures()
 	if err != nil {
 		return "", ie.CauseMandatoryIEIncorrect, ie.CPFunctionFeatures
+	}
+	// With one shared endpoint, authorize the Set FQDN itself at its configured
+	// VIP. The address check above applies to this entry as to any other peer.
+	if shared {
+		if nodeID != setID || !ok || peer == nil || !net.ParseIP(vip).Equal(peer.IP) ||
+			features[0]&cpFeatureSSET == 0 {
+			return "", ie.CauseRequestRejected, 0
+		}
+		if features[0]&cpFeatureMPAS != 0 || req.SMFSetID != nil || len(req.AlternativeSMFIPAddress) != 0 {
+			return "", ie.CauseRequestRejected, 0
+		}
+		return setID, ie.CauseRequestAccepted, 0
 	}
 	if features[0]&cpFeatureMPAS == 0 {
 		return "", ie.CauseRequestAccepted, 0
