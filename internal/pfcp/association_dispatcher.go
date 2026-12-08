@@ -68,21 +68,11 @@ func (d *Dispatcher) handleAssociationSetupRequest(
 	// TS 29.244 R17 §5.22.3 item 1: Association Setup can advertise alternative PFCP entities of the same SMF.
 	association.updateReportAlternatives(req.AlternativeSMFIPAddress)
 
-	features := []uint8{0, 2}
-	if d.node.fteids.addr != nil {
-		features[0] = 0x10
-	}
-	if len(d.node.ueIPv4Pools) != 0 {
-		// TS 29.244 5.21.1 and Table 8.2.25-1: UEIP is bit 3 of octet 7.
-		// Advertise the PDR allocation path. PDIU is optional and would
-		// also allow the SMF to request allocation through a Traffic Endpoint.
-		features = []uint8{features[0], 0, 1 << 2}
-	}
 	ies := []*ie.IE{
 		newIeNodeID(d.node.NodeID),
 		ie.NewCause(ie.CauseRequestAccepted),
 		ie.NewRecoveryTimeStamp(d.node.RecoveryTime),
-		ie.NewUPFunctionFeatures(features...),
+		d.upFunctionFeatures(set != "" && peerNodeID == set),
 	}
 	if set != "" && d.node.takeoverEnterpriseID != 0 {
 		ies = append(ies, newTakeoverGenerationIE(d.node.takeoverEnterpriseID, 0))
@@ -126,13 +116,32 @@ func (d *Dispatcher) handleAssociationUpdateRequest(
 		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
 		return
 	}
-	if node.smfSet == node.PeerNodeID && node.smfSet != "" && len(req.AlternativeSMFIPAddress) != 0 {
-		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
+	if node.smfSet == node.PeerNodeID && node.smfSet != "" {
+		if len(req.AlternativeSMFIPAddress) != 0 {
+			d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestRejected)
+			return
+		}
+		d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted, d.upFunctionFeatures(true))
 		return
 	}
 	// TS 29.244 R17 §5.22.3 item 1: Association Update can refresh the advertised alternative PFCP addresses.
 	node.updateReportAlternatives(req.AlternativeSMFIPAddress)
 	d.sendAssociationUpdateResponse(req, addr, ie.CauseRequestAccepted)
+}
+
+func (d *Dispatcher) upFunctionFeatures(sharedSMFEndpoint bool) *ie.IE {
+	features := []uint8{0, 2}
+	if d.node.fteids.addr != nil {
+		features[0] = 0x10
+	}
+	if len(d.node.ueIPv4Pools) != 0 {
+		// TS 29.244 Table 8.2.25-1: UEIP and SSET are bits 3 and 4 of octet 7.
+		features = []uint8{features[0], 0, 1 << 2}
+		if sharedSMFEndpoint {
+			features[2] |= 1 << 3
+		}
+	}
+	return ie.NewUPFunctionFeatures(features...)
 }
 
 func (d *Dispatcher) sendAssociationUpdateResponse(

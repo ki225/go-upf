@@ -44,6 +44,15 @@ func TestSharedSMFEndpointRetainsSessionsOnAssociationUpdate(t *testing.T) {
 	require.Equal(t, uint8(ie.CauseRequestRejected), cause)
 
 	require.NoError(t, dispatcher.HandleRequest(setup, vip))
+	cause, err = transport.rsp.(*message.AssociationSetupResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, uint8(ie.CauseServiceNotSupported), cause)
+	_, found := node.Association(takeoverSetID)
+	require.False(t, found)
+
+	node.ueIPv4Pools = map[string]*ueIPv4Pool{"internet": {}}
+	require.NoError(t, dispatcher.HandleRequest(setup, vip))
+	require.True(t, transport.rsp.(*message.AssociationSetupResponse).UPFunctionFeatures.HasSSET())
 	association, found := node.Association(takeoverSetID)
 	require.True(t, found)
 	require.Equal(t, takeoverSetID, association.smfSet)
@@ -54,6 +63,7 @@ func TestSharedSMFEndpointRetainsSessionsOnAssociationUpdate(t *testing.T) {
 	cause, err = transport.rsp.(*message.AssociationUpdateResponse).Cause.Cause()
 	require.NoError(t, err)
 	require.Equal(t, uint8(ie.CauseRequestAccepted), cause)
+	require.True(t, transport.rsp.(*message.AssociationUpdateResponse).UPFunctionFeatures.HasSSET())
 	current, found := node.Association(takeoverSetID)
 	require.True(t, found)
 	require.Same(t, association, current)

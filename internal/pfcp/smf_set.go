@@ -55,6 +55,9 @@ func (n *LocalNode) smfSetMembership(req *message.AssociationSetupRequest, nodeI
 		if features[0]&cpFeatureMPAS != 0 || req.SMFSetID != nil || len(req.AlternativeSMFIPAddress) != 0 {
 			return "", ie.CauseRequestRejected, 0
 		}
+		if len(n.ueIPv4Pools) == 0 {
+			return "", ie.CauseServiceNotSupported, 0
+		}
 		return setID, ie.CauseRequestAccepted, 0
 	}
 	if features[0]&cpFeatureMPAS == 0 {
