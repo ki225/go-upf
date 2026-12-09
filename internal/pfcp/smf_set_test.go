@@ -28,6 +28,49 @@ func takeoverSetIE(id string) *ie.IE {
 	return ie.New(ie.SMFSetID, wire)
 }
 
+func TestSharedSMFEndpointRetainsSessionsOnAssociationUpdate(t *testing.T) {
+	vip := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 8805}
+	other := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 3), Port: 8805}
+	node := newTestPfcpServer().dispatcher.node
+	node.smfSets = map[string]map[string]string{takeoverSetID: {takeoverSetID: vip.IP.String()}}
+	transport := &messageTransportMock{}
+	dispatcher := newDispatcher(node, transport, node.log)
+	const ssetFeature = 1 << 3
+	setup := message.NewAssociationSetupRequest(1, newIeNodeID(takeoverSetID),
+		ie.NewRecoveryTimeStamp(time.Now()), ie.NewCPFunctionFeatures(ssetFeature))
+
+	require.NoError(t, dispatcher.HandleRequest(setup, other))
+	cause, err := transport.rsp.(*message.AssociationSetupResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, uint8(ie.CauseRequestRejected), cause)
+
+	require.NoError(t, dispatcher.HandleRequest(setup, vip))
+	cause, err = transport.rsp.(*message.AssociationSetupResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, uint8(ie.CauseServiceNotSupported), cause)
+	_, found := node.Association(takeoverSetID)
+	require.False(t, found)
+
+	node.ueIPv4Pools = map[string]*ueIPv4Pool{"internet": {}}
+	require.NoError(t, dispatcher.HandleRequest(setup, vip))
+	require.True(t, transport.rsp.(*message.AssociationSetupResponse).UPFunctionFeatures.HasSSET())
+	association, found := node.Association(takeoverSetID)
+	require.True(t, found)
+	require.Equal(t, takeoverSetID, association.smfSet)
+	session := node.CreateSession(association, 123)
+
+	update := message.NewAssociationUpdateRequest(2, newIeNodeID(takeoverSetID))
+	require.NoError(t, dispatcher.HandleRequest(update, vip))
+	cause, err = transport.rsp.(*message.AssociationUpdateResponse).Cause.Cause()
+	require.NoError(t, err)
+	require.Equal(t, uint8(ie.CauseRequestAccepted), cause)
+	require.True(t, transport.rsp.(*message.AssociationUpdateResponse).UPFunctionFeatures.HasSSET())
+	current, found := node.Association(takeoverSetID)
+	require.True(t, found)
+	require.Same(t, association, current)
+	require.Contains(t, current.sessionIDs, session.LocalID)
+}
+
 func TestIPv6ControlReportTransport(t *testing.T) {
 	peer, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
 	if err != nil {
