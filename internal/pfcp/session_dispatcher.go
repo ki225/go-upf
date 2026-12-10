@@ -11,7 +11,6 @@ import (
 	"github.com/free5gc/go-upf/internal/ees"
 	"github.com/free5gc/go-upf/internal/report"
 	"github.com/free5gc/go-upf/internal/rules"
-	"github.com/free5gc/go-upf/pkg/factory"
 )
 
 // hasPeerAssociation checks the current association records using the
@@ -84,6 +83,11 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 		d.sendSessEstFailRsp(req, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
 		return
 	}
+	generation, valid := d.requestGeneration(rnode, req.IEs)
+	if !valid {
+		d.sendSessEstFailRsp(req, addr, ie.CauseRequestRejected)
+		return
+	}
 
 	// allocate a session
 	sess := d.node.CreateSession(rnode, cpSEID)
@@ -111,6 +115,8 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 		d.node.DeleteSession(sess.LocalID)
 		return
 	}
+	sess.ownershipGeneration = generation
+	sess.ownershipGenerationControlVersion = sess.controlVersion
 
 	d.node.publishEESIdentity(sess)
 	createdPDRs := createdPDRResponseIEs(changes, fteids)
@@ -178,63 +184,26 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		return
 	}
 
-	association := sess.association
-	if !d.ownsSession(sess, addr) {
-		var cause uint8
-		var offending uint16
-		association, cause, offending = d.takeoverAssociation(sess, req, addr)
-		if cause != ie.CauseRequestAccepted {
-			if offending != 0 {
-				d.sendSessModFailRsp(req, nil, addr, cause, ie.NewOffendingIE(offending))
-			} else {
-				d.sendSessModFailRsp(req, nil, addr, cause)
-			}
-			return
-		}
-	} else if req.NodeID != nil {
-		nodeID, err := req.NodeID.NodeID()
-		if err != nil || nodeID == "" {
-			d.sendSessModFailRsp(req, sess, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.NodeID))
-			return
-		}
-		if nodeID != sess.association.PeerNodeID {
-			d.sendSessModFailRsp(req, sess, addr, ie.CauseRequestRejected)
-			return
-		}
-	}
 	failureSession := sess
-	transferring := association != sess.association
-	if transferring {
+	if !d.ownsSession(sess, addr) {
 		failureSession = nil // The new controller must not receive the old CP SEID.
+	}
+	control, cause, offending := d.sessionRequestControl(sess, req.NodeID, req.CPFSEID, addr)
+	if cause != ie.CauseRequestAccepted {
+		if offending != 0 {
+			d.sendSessModFailRsp(req, failureSession, addr, cause, ie.NewOffendingIE(offending))
+		} else {
+			d.sendSessModFailRsp(req, failureSession, addr, cause)
+		}
+		return
+	}
+	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, req.NodeID != nil && req.CPFSEID != nil, control)
+	if !allowed {
+		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
+		return
 	}
 	if sess.closing {
 		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRuleCreationModificationFailure)
-		return
-	}
-	var control sessionControl
-	if transferring || req.CPFSEID != nil {
-		peer := addr.(*net.UDPAddr) // verified by the Association ownership check
-		control.association = association
-		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
-		control.seid = sess.RemoteID
-		// TS 29.244 R17 §5.22.3 item 4: Session Modification may assign a new CP address, SEID, or both.
-		if req.CPFSEID != nil {
-			var valid bool
-			control.address, control.seid, valid = parseControlFSEID(req.CPFSEID, peer)
-			if !valid {
-				d.sendSessModFailRsp(req, failureSession, addr, ie.CauseMandatoryIEIncorrect, ie.NewOffendingIE(ie.FSEID))
-				return
-			}
-			control.fseid = req.CPFSEID
-		}
-		if controlFSEIDInUse(d.node, sess, association, control.address, control.seid) {
-			d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
-			return
-		}
-	}
-	generation, allowed := d.authorizeTakeoverGeneration(sess, req, control)
-	if !allowed {
-		d.sendSessModFailRsp(req, failureSession, addr, ie.CauseRequestRejected)
 		return
 	}
 	eesHandler, identity := d.eesSnapshot(sess)
@@ -257,7 +226,7 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		return
 	}
 
-	if control.association != nil {
+	if control.association != sess.association || req.CPFSEID != nil {
 		sess.applySessionControl(control)
 	}
 	if generation != 0 {
@@ -316,16 +285,23 @@ func (d *Dispatcher) handleSessionModificationRequest(
 const deletionReplayWindow = time.Minute
 
 type completedDeletion struct {
-	association *PFCPAssociation
-	remoteSEID  uint64
-	reports     []*ie.IE
-	expiresAt   time.Time
+	association         *PFCPAssociation
+	ownershipGeneration uint64
+	remoteSEID          uint64
+	reports             []*ie.IE
+	expiresAt           time.Time
 }
 
 func (d *Dispatcher) replaySessionDeletion(
 	req *message.SessionDeletionRequest, addr net.Addr, deletion completedDeletion,
 ) {
 	if !d.ownsAssociation(deletion.association, addr) {
+		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
+		return
+	}
+	generation, valid := d.requestGeneration(deletion.association, req.IEs)
+	if !valid || (d.node.takeoverEnterpriseID != 0 && deletion.association.smfSet != "" &&
+		generation != deletion.ownershipGeneration) {
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
 	}
@@ -359,9 +335,45 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 		d.sendSessDelFailRsp(req, addr, ie.CauseSessionContextNotFound)
 		return
 	}
-	if !d.ownsSession(sess, addr) {
+	// Deletion has no dedicated Node ID or CP F-SEID fields in go-pfcp.
+	var nodeID, cpFSEID *ie.IE
+	control := sessionControl{association: sess.association, address: sess.controlAddress, seid: sess.RemoteID}
+	generation, valid := d.requestGeneration(sess.association, req.IEs)
+	if !valid {
 		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
 		return
+	}
+	if generation != 0 {
+		for _, field := range req.IEs {
+			switch field.Type {
+			case ie.NodeID:
+				nodeID = field
+			case ie.FSEID:
+				cpFSEID = field
+			}
+		}
+		var cause uint8
+		control, cause, _ = d.sessionRequestControl(sess, nodeID, cpFSEID, addr)
+		if cause != ie.CauseRequestAccepted {
+			d.sendSessDelFailRsp(req, addr, cause)
+			return
+		}
+	} else if !d.ownsSession(sess, addr) {
+		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
+		return
+	}
+	generation, allowed := d.authorizeTakeoverGeneration(sess, req.IEs, nodeID != nil && cpFSEID != nil, control)
+	if !allowed {
+		d.sendSessDelFailRsp(req, addr, ie.CauseRequestRejected)
+		return
+	}
+	if control.association != sess.association || cpFSEID != nil {
+		sess.applySessionControl(control)
+	}
+	// Cleanup can partially succeed; fence its retries before the first removal.
+	if generation != 0 {
+		sess.ownershipGeneration = generation
+		sess.ownershipGenerationControlVersion = sess.controlVersion
 	}
 
 	eesHandler, identity := d.eesSnapshot(sess)
@@ -402,10 +414,11 @@ func (d *Dispatcher) handleSessionDeletionRequest(
 
 	if cleanupErr == nil {
 		d.completedDeletions[lSeid] = completedDeletion{
-			association: sess.association,
-			remoteSEID:  sess.RemoteID,
-			reports:     rsp.UsageReport,
-			expiresAt:   time.Now().Add(deletionReplayWindow),
+			association:         sess.association,
+			ownershipGeneration: sess.ownershipGeneration,
+			remoteSEID:          sess.RemoteID,
+			reports:             rsp.UsageReport,
+			expiresAt:           time.Now().Add(deletionReplayWindow),
 		}
 		deliverEESUsage(eesHandler, lSeid, identity, usars)
 	}

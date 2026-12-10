@@ -279,27 +279,26 @@ func TestFencedTakeoverRejectsDelayedTransfers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ie.CauseRequestRejected, cause)
 
-	// A same-set SMF can take over with only its Node ID after a fenced transfer.
-	rsp := modify(0, ie.CauseRequestAccepted, newIeNodeID(nodes[0]))
+	// Once fenced, neither a missing IE nor another enterprise's IE can bypass it.
+	rsp := modify(0, ie.CauseRequestRejected, newIeNodeID(nodes[0]))
 	require.Empty(t, rsp.IEs)
-	require.Equal(t, nodes[0], sess.association.PeerNodeID)
+	require.Equal(t, nodes[2], sess.association.PeerNodeID)
 	require.Equal(t, uint64(300), sess.RemoteID)
 
-	// A different PEN is an unknown optional IE. A standard takeover may also
-	// supply a new CP F-SEID without requesting the generation extension.
-	rsp = modify(1, ie.CauseRequestAccepted, newIeNodeID(nodes[1]), ie.NewFSEID(201, addrs[1].IP, nil),
+	rsp = modify(1, ie.CauseRequestRejected, newIeNodeID(nodes[1]), ie.NewFSEID(201, addrs[1].IP, nil),
 		newTakeoverGenerationIE(enterprise+1, 1))
 	require.Empty(t, rsp.IEs)
-	require.Equal(t, nodes[1], sess.association.PeerNodeID)
-	require.Equal(t, uint64(201), sess.RemoteID)
+	require.Equal(t, nodes[2], sess.association.PeerNodeID)
+	require.Equal(t, uint64(300), sess.RemoteID)
 
-	// The current SMF may update the CP F-SEID directly under §5.22.3 item 4.
-	modify(1, ie.CauseRequestAccepted, ie.NewFSEID(202, addrs[1].IP, nil))
-	require.Equal(t, uint64(202), sess.RemoteID)
+	// Ordinary writes need the current generation, but no takeover control IEs.
+	modify(2, ie.CauseRequestRejected, ie.NewFSEID(202, addrs[2].IP, nil))
+	modify(2, ie.CauseRequestAccepted, newTakeoverGenerationIE(enterprise, 3))
+	require.Equal(t, uint64(300), sess.RemoteID)
 	fenced(1, 0, 202, ie.CauseRequestRejected)
 	fenced(1, 2, 200, ie.CauseRequestRejected)
 	fenced(1, 3, 202, ie.CauseRequestRejected)
-	fenced(2, 3, 300, ie.CauseRequestRejected)
+	fenced(2, 3, 300, ie.CauseRequestAccepted)
 	require.Equal(t, uint64(3), sess.ownershipGeneration)
-	require.Equal(t, nodes[1], sess.association.PeerNodeID)
+	require.Equal(t, nodes[2], sess.association.PeerNodeID)
 }
