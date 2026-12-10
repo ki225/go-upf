@@ -3,6 +3,7 @@ package pfcp
 import (
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"slices"
 
 	"github.com/wmnsk/go-pfcp/ie"
@@ -99,14 +100,15 @@ func (a *fteidAllocator) choose(sess *Session, named map[uint32]struct{}) uint32
 
 // fteidRequest is the F-TEID allocation of one PFCP Session Establishment or Modification Request.
 type fteidRequest struct {
-	sess        *Session
-	alloc       *fteidAllocator
-	restoring   bool                // the Restoration Indication of an establishment
-	named       map[uint32]struct{} // the TEIDs of the CP function in the request's PDRs and Traffic Endpoints
-	byChooseID  map[uint8]uint32
-	chosen      []uint32
-	creatingPDR map[uint16]bool
-	created     map[uint16]uint32 // the TEID chosen for a Create PDR, by PDR ID
+	sess            *Session
+	alloc           *fteidAllocator
+	restoring       bool                // the Restoration Indication of an establishment
+	named           map[uint32]struct{} // the TEIDs of the CP function in the request's PDRs and Traffic Endpoints
+	byChooseID      map[uint8]uint32
+	chosen          []uint32
+	creatingPDR     map[uint16]bool
+	created         map[uint16]uint32 // the TEID chosen for a Create PDR, by PDR ID
+	allocatedUEIPv4 map[uint16]netip.Addr
 	// The Traffic Endpoints that the request creates or updates, as it leaves them, those that it removes, and
 	// the TEIDs chosen for them, by Traffic Endpoint ID; the Traffic Endpoint that each PDR with a PDI in the
 	// request refers to, nil for none, by PDR ID (traffic_endpoint.go).

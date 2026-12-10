@@ -134,6 +134,11 @@ func parsePDR(i *ie.IE, create bool) (rules.PDRConfig, error) {
 			p.Precedence, err = valueOf(x.Precedence())
 		case ie.PDI:
 			p.PDI, err = parsePDI(x)
+		case ie.UEIPAddressPoolIdentity:
+			p.UEIPv4PoolIdentity, err = x.UEIPAddressPoolIdentityString()
+			if err == nil && (p.UEIPv4PoolIdentity == "" || len(x.Payload) != 1+len(p.UEIPv4PoolIdentity)) {
+				err = errors.New("invalid UE IP address pool identity")
+			}
 		case ie.OuterHeaderRemoval:
 			p.OuterHeaderRemoval, err = parseOuterHeaderRemoval(x)
 		case ie.FARID:

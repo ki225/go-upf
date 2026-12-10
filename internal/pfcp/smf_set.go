@@ -30,12 +30,32 @@ func (n *LocalNode) smfSetMembership(req *message.AssociationSetupRequest, nodeI
 		}
 	}
 
+	setID := strings.ToLower(nodeID)
+	vip, shared := n.smfSets[setID][setID]
 	if req.CPFunctionFeatures == nil {
+		if shared {
+			return "", ie.CauseConditionalIEMissing, ie.CPFunctionFeatures
+		}
 		return "", ie.CauseRequestAccepted, 0
 	}
 	features, err := req.CPFunctionFeatures.CPFunctionFeatures()
 	if err != nil {
 		return "", ie.CauseMandatoryIEIncorrect, ie.CPFunctionFeatures
+	}
+	// With one shared endpoint, authorize the Set FQDN itself at its configured
+	// VIP. The address check above applies to this entry as to any other peer.
+	if shared {
+		if nodeID != setID || !ok || peer == nil || !net.ParseIP(vip).Equal(peer.IP) ||
+			!req.CPFunctionFeatures.HasSSET() {
+			return "", ie.CauseRequestRejected, 0
+		}
+		if features[0]&cpFeatureMPAS != 0 || req.SMFSetID != nil || len(req.AlternativeSMFIPAddress) != 0 {
+			return "", ie.CauseRequestRejected, 0
+		}
+		if len(n.ueIPv4Pools) == 0 {
+			return "", ie.CauseServiceNotSupported, 0
+		}
+		return setID, ie.CauseRequestAccepted, 0
 	}
 	if features[0]&cpFeatureMPAS == 0 {
 		return "", ie.CauseRequestAccepted, 0

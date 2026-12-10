@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -71,6 +72,23 @@ func NewPfcpServer(cfg *factory.Config, driver forwarder.Driver) *PfcpServer {
 	localNode.takeoverEnterpriseID = cfg.Pfcp.TakeoverEnterpriseID
 	localNode.smfSetReportFailover = cfg.Pfcp.SMFSetReportFailover
 	localNode.fteids = newFTEIDAllocator(cfg)
+	if pools, err := cfg.UEIPv4Pools(); err == nil {
+		localNode.ueIPv4Pools = make(map[string]*ueIPv4Pool, len(pools))
+		for _, dnn := range cfg.DnnList {
+			prefix, exists := pools[dnn.Dnn]
+			if !exists {
+				continue
+			}
+			identity := dnn.UEIPv4PoolIdentity
+			if identity == "" {
+				identity = dnn.Dnn
+			}
+			localNode.ueIPv4Pools[dnn.Dnn] = &ueIPv4Pool{
+				prefix: prefix, identity: identity, used: make(map[netip.Addr]*Session),
+				allocateAfter: localNode.RecoveryTime.Add(ueIPv4RecoveryWindow),
+			}
+		}
+	}
 	server := &PfcpServer{
 		cfg:     cfg,
 		listen:  listen,

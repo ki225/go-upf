@@ -113,7 +113,7 @@ func (d *Dispatcher) handleSessionEstablishmentRequest(
 	}
 
 	d.node.publishEESIdentity(sess)
-	createdPDRs := createdPDRResponseIEs(changes, fteids)
+	createdPDRs := sess.createdPDRResponseIEs(changes, fteids, true)
 
 	var v4 net.IP
 	addrv4, err := net.ResolveIPAddr("ip4", d.node.NodeID)
@@ -278,10 +278,11 @@ func (d *Dispatcher) handleSessionModificationRequest(
 		rsp.SetLength()
 	}
 	rsp.CreatedUpdatedTrafficEndpoint = fteids.createdEndpoints()
-	for _, pdr := range changes.CreatePDRs {
-		if teid, ok := fteids.created[pdr.PDRID]; ok {
-			rsp.CreatedPDR = append(rsp.CreatedPDR,
-				ie.NewCreatedPDR(ie.NewPDRID(pdr.PDRID), fteids.fteid(teid)))
+	rsp.CreatedPDR = sess.createdPDRResponseIEs(changes, fteids, false)
+	// TS 29.244 7.5.5.5: assignments made through Update PDR use Updated PDR.
+	for _, pdr := range changes.UpdatePDRs {
+		if allocated := fteids.allocatedIPv4IE(pdr.PDRID); allocated != nil {
+			rsp.UpdatedPDR = append(rsp.UpdatedPDR, ie.NewUpdatedPDR(ie.NewPDRID(pdr.PDRID), allocated))
 		}
 	}
 	for _, r := range usars {
@@ -484,7 +485,7 @@ func (d *Dispatcher) handleSessionReportRequestTimeout(
 }
 
 // createdPDRResponseIEs uses decoded PFCP metadata, never a datapath plan or IE retained by the driver.
-func createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest) []*ie.IE {
+func (s *Session) createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest, establish bool) []*ie.IE {
 	var result []*ie.IE
 	for _, p := range changes.CreatePDRs {
 		ies := []*ie.IE{ie.NewPDRID(p.PDRID)}
@@ -493,7 +494,9 @@ func createdPDRResponseIEs(changes *rules.RuleChangeSet, fteids *fteidRequest) [
 				ies = append(ies, fteids.fteid(teid))
 			}
 		}
-		if p.PDI != nil && p.PDI.UEIPAddress != nil {
+		if allocated := fteids.allocatedIPv4IE(p.PDRID); allocated != nil {
+			ies = append(ies, allocated)
+		} else if establish && p.PDI != nil && p.PDI.UEIPAddress != nil {
 			ies = append(ies, ie.NewUEIPAddress(2, p.PDI.UEIPAddress.IPv4Address.String(), "", 0, 0))
 		}
 		if len(ies) > 1 {
@@ -573,6 +576,16 @@ func ruleErrorResponse(err error) (uint8, []*ie.IE) {
 
 	case errors.Is(err, ErrMissingConditionalIE):
 		return ie.CauseConditionalIEMissing, nil
+	case errors.Is(err, errUEIPPoolExhausted):
+		return causeUEIPPoolExhausted, nil
+	case errors.Is(err, errUEIPRecoveryInProgress):
+		return ie.CauseNoResourcesAvailable, nil
+	case errors.Is(err, errUEIPRestoreUnavailable):
+		return 86, nil // TS 29.244 R17 Table 8.2.1-1: requested restoration resource unavailable.
+	case errors.Is(err, errUEIPAddressInUse):
+		return ie.CauseRuleCreationModificationFailure, nil
+	case errors.Is(err, errUEIPUnsupported):
+		return ie.CauseServiceNotSupported, nil
 
 	case errors.Is(err, ErrInvalidFTEIDAllocation):
 		return ie.CauseInvalidFTEIDAllocationOption, nil

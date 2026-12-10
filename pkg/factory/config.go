@@ -55,12 +55,14 @@ type IfInfo struct {
 }
 
 type DnnList struct {
-	Dnn             string `yaml:"dnn"             valid:"required"`
-	Cidr            string `yaml:"cidr"            valid:"required,cidr"`
-	NatIfName       string `yaml:"natifname"       valid:"optional"`
-	NatIfCIDR       string `yaml:"natIfCIDR"       valid:"optional,cidr"`
-	IPForwardEnable bool   `yaml:"ipForwardEnable" valid:"optional"`
-	TCPMss          uint16 `yaml:"tcpMss"          valid:"optional"`
+	Dnn                string `yaml:"dnn"             valid:"required"`
+	Cidr               string `yaml:"cidr"            valid:"required,cidr"`
+	UEIPv4PoolIdentity string `yaml:"ueIPv4PoolIdentity,omitempty" valid:"-"`
+	UEIPv4Pool         string `yaml:"ueIPv4Pool,omitempty" valid:"optional,cidr"`
+	NatIfName          string `yaml:"natifname"       valid:"optional"`
+	NatIfCIDR          string `yaml:"natIfCIDR"       valid:"optional,cidr"`
+	IPForwardEnable    bool   `yaml:"ipForwardEnable" valid:"optional"`
+	TCPMss             uint16 `yaml:"tcpMss"          valid:"optional"`
 }
 
 type Logger struct {
