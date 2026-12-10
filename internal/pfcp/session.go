@@ -42,8 +42,8 @@ type Session struct {
 	controlAddress                    *net.UDPAddr     // CP F-SEID report destination or the takeover peer when omitted
 	controlFSEID                      *ie.IE           // full CP F-SEID when advertised by the controller
 	controlVersion                    uint64           // fences responses to requests sent before an endpoint change
-	ownershipGeneration               uint64           // latest accepted explicit transfer by a fenced SMF
-	ownershipGenerationControlVersion uint64           // control version confirmed by that transfer
+	ownershipGeneration               uint64           // highest accepted generation on an opted-in session write
+	ownershipGenerationControlVersion uint64           // control version confirmed by that generation
 
 	datapath forwarder.SessionDatapath // execution handle owned by this session
 	LocalID  uint64

@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 
 	"github.com/wmnsk/go-pfcp/ie"
-	"github.com/wmnsk/go-pfcp/message"
 )
 
 // Private PFCP IE shared with the paired SMF. Generation zero in an
@@ -12,7 +11,7 @@ import (
 const takeoverGenerationIE = 0x8001
 
 // TS 29.244 5.9: the generation is carried as a vendor-specific IE.
-// Peers using only the standard takeover procedure may omit it.
+// It is mandatory on session writes once an opted-in session is fenced.
 func newTakeoverGenerationIE(enterprise uint16, generation uint64) *ie.IE {
 	payload := make([]byte, 9)
 	payload[0] = 1
@@ -38,25 +37,33 @@ func takeoverGeneration(fields []*ie.IE, enterprise uint16) (uint64, bool) {
 	return generation, true
 }
 
-// authorizeTakeoverGeneration runs before any datapath change. Once a
-// generation is accepted, a retry at that generation can only keep the
-// same controller and CP F-SEID.
+func (d *Dispatcher) requestGeneration(association *PFCPAssociation, fields []*ie.IE) (uint64, bool) {
+	if d.node.takeoverEnterpriseID == 0 || association.smfSet == "" {
+		return 0, true
+	}
+	return takeoverGeneration(fields, d.node.takeoverEnterpriseID)
+}
+
+// authorizeTakeoverGeneration runs before any datapath change. Equal generations
+// keep the recorded controller; only a higher generation can change it.
 func (d *Dispatcher) authorizeTakeoverGeneration(
-	sess *Session, req *message.SessionModificationRequest, control sessionControl,
+	sess *Session, fields []*ie.IE, hasTakeoverControl bool, control sessionControl,
 ) (uint64, bool) {
 	enterprise := d.node.takeoverEnterpriseID
 	if enterprise == 0 || sess.association.smfSet == "" {
 		return 0, true
 	}
-	generation, valid := takeoverGeneration(req.IEs, enterprise)
+	generation, valid := d.requestGeneration(sess.association, fields)
+	if !valid || generation < sess.ownershipGeneration {
+		return 0, false
+	}
 	if generation == 0 {
-		// Standard SMF Set requests can omit the private IE and a new CP F-SEID.
-		return 0, valid
+		return 0, true // Backward compatibility ends at the first accepted generation.
 	}
 	sameControl := sess.ownershipGenerationControlVersion == sess.controlVersion &&
 		control.association == sess.association && control.seid == sess.RemoteID &&
-		sess.controlAddress != nil && sess.matchesControlAddress(control.address)
-	if req.NodeID == nil || req.CPFSEID == nil || generation < sess.ownershipGeneration ||
+		control.address != nil && sess.matchesControlAddress(control.address)
+	if (generation > sess.ownershipGeneration && !hasTakeoverControl) ||
 		(generation == sess.ownershipGeneration && !sameControl) {
 		return 0, false
 	}

@@ -88,12 +88,12 @@ type sessionControl struct {
 }
 
 func (d *Dispatcher) takeoverAssociation(
-	sess *Session, req *message.SessionModificationRequest, addr net.Addr,
+	sess *Session, nodeIDIE *ie.IE, addr net.Addr,
 ) (*PFCPAssociation, uint8, uint16) {
-	if sess.association.smfSet == "" || req.NodeID == nil {
+	if sess.association.smfSet == "" || nodeIDIE == nil {
 		return nil, ie.CauseRequestRejected, 0
 	}
-	nodeID, err := req.NodeID.NodeID()
+	nodeID, err := nodeIDIE.NodeID()
 	if err != nil || nodeID == "" {
 		return nil, ie.CauseMandatoryIEIncorrect, ie.NodeID
 	}
@@ -103,6 +103,48 @@ func (d *Dispatcher) takeoverAssociation(
 		return nil, ie.CauseRequestRejected, 0
 	}
 	return association, ie.CauseRequestAccepted, 0
+}
+
+// Resolve the proposed controller without changing the session or datapath.
+func (d *Dispatcher) sessionRequestControl(
+	sess *Session, nodeID, cpFSEID *ie.IE, addr net.Addr,
+) (sessionControl, uint8, uint16) {
+	control := sessionControl{
+		association: sess.association, address: sess.controlAddress, seid: sess.RemoteID, fseid: sess.controlFSEID,
+	}
+	if !d.ownsSession(sess, addr) {
+		var cause uint8
+		var offending uint16
+		control.association, cause, offending = d.takeoverAssociation(sess, nodeID, addr)
+		if cause != ie.CauseRequestAccepted {
+			return control, cause, offending
+		}
+	} else if nodeID != nil {
+		id, err := nodeID.NodeID()
+		if err != nil || id == "" {
+			return control, ie.CauseMandatoryIEIncorrect, ie.NodeID
+		}
+		if id != sess.association.PeerNodeID {
+			return control, ie.CauseRequestRejected, 0
+		}
+	}
+	if control.association != sess.association || cpFSEID != nil {
+		peer := addr.(*net.UDPAddr) // verified by the association ownership check
+		control.address = &net.UDPAddr{IP: peer.IP, Port: factory.UpfPfcpDefaultPort, Zone: peer.Zone}
+		control.fseid = nil
+		if cpFSEID != nil {
+			var valid bool
+			control.address, control.seid, valid = parseControlFSEID(cpFSEID, peer)
+			if !valid {
+				return control, ie.CauseMandatoryIEIncorrect, ie.FSEID
+			}
+			control.fseid = cpFSEID
+		}
+		if controlFSEIDInUse(d.node, sess, control.association, control.address, control.seid) {
+			return control, ie.CauseRequestRejected, 0
+		}
+	}
+	return control, ie.CauseRequestAccepted, 0
 }
 
 // TS 29.244 5.8.1 and 5.22.3 (4): the CP F-SEID can advertise a different IP.

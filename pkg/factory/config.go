@@ -32,7 +32,7 @@ type Pfcp struct {
 	MaxRetrans     uint8         `yaml:"maxRetrans"     valid:"optional"`
 	// SMFSets maps each SMF Set FQDN to its trusted Node IDs and N4 IPv4 addresses.
 	SMFSets map[string]map[string]string `yaml:"smfSets,omitempty" valid:"-"`
-	// TakeoverEnterpriseID enables the private generation IE for SMF Set transfers.
+	// TakeoverEnterpriseID enables generation fencing on SMF Set session writes.
 	TakeoverEnterpriseID uint16 `yaml:"takeoverEnterpriseId,omitempty" valid:"-"`
 	// SMFSetReportFailover enables Report reselection for configured SMF Sets.
 	SMFSetReportFailover bool `yaml:"smfSetReportFailover,omitempty" valid:"-"`
